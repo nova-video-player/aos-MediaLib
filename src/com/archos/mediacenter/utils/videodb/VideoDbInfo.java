@@ -25,6 +25,7 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.provider.BaseColumns;
 
+import com.archos.filecorelibrary.FileUtils;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediascraper.BaseTags;
 import com.archos.mediascraper.EpisodeTags;
@@ -174,11 +175,16 @@ public class VideoDbInfo implements Parcelable {
     }
 
     public static VideoDbInfo fromUri(ContentResolver cr, Uri uri) {
-        if (uri != null) {
-            String[] selectionArgs = { uri.toString() };
-            return fromArgs(cr, SELECTION_PATH, selectionArgs);
+        if (uri == null) return null;
+        String rawPath = uri.toString();
+        VideoDbInfo result = fromArgs(cr, SELECTION_PATH, new String[] { rawPath });
+        if (result == null) {
+            String mediaDbPath = FileUtils.getMediaDbPath(uri);
+            if (!mediaDbPath.equals(rawPath)) {
+                result = fromArgs(cr, SELECTION_PATH, new String[] { mediaDbPath });
+            }
         }
-        return null;
+        return result;
     }
 
     private static VideoDbInfo fromArgs(ContentResolver cr, String selection, String[] selectionArgs) {

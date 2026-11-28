@@ -22,6 +22,7 @@ import android.net.Uri;
 import android.provider.BaseColumns;
 import android.util.Log;
 
+import com.archos.filecorelibrary.FileUtils;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediascraper.BaseTags;
 import com.archos.mediascraper.NfoParser;
@@ -106,7 +107,7 @@ public class BulkNfoHandler {
 
     private static boolean hasScraperInfo(Uri video, ContentResolver cr) {
         String[] selectionArgs = {
-                video.toString()
+                FileUtils.getMediaDbPath(video)
         };
         return hasScraperInfo(WHERE_FILE, selectionArgs, cr);
     }

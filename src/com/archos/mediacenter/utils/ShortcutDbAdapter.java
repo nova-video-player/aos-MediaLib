@@ -78,6 +78,17 @@ public enum ShortcutDbAdapter {
         return mDb != null && mDb.isOpen();
     }
 
+    private static void addPathCandidates(List<String> paths, String path) {
+        if (path == null) return;
+        if (!paths.contains(path)) paths.add(path);
+        String decodedPath = FileUtils.decodeUri(Uri.parse(path));
+        if (decodedPath != null && !paths.contains(decodedPath)) paths.add(decodedPath);
+    }
+
+    private static Uri parseScanPath(String path) {
+        return Uri.parse(FileUtils.escapeInvalidPercentEncoding(path));
+    }
+
     public boolean isHimselfOrAncestorShortcut(Context context, String path) {
         open(context);
         Uri uri = Uri.parse(path);
@@ -86,9 +97,9 @@ public enum ShortcutDbAdapter {
         while (uri != null && (uri.getHost() != null && !uri.getHost().isEmpty()
                 || uri.getPath() != null && !uri.getPath().isEmpty())) { // while we have something like scheme://host/path or scheme://host or scheme://path
             String uriString = uri.toString();
-            uriToCheck.add(uriString);
+            addPathCandidates(uriToCheck, uriString);
             if(uriString.endsWith("/")) //also removing last "/"
-                uriToCheck.add(uriString.substring(0, uriString.length() - 1));
+                addPathCandidates(uriToCheck, uriString.substring(0, uriString.length() - 1));
             uri = FileUtils.getParentUrl(uri);
 
         }
@@ -227,7 +238,7 @@ public enum ShortcutDbAdapter {
             try {
                 while (c.moveToNext()) {
                     String path = c.getString(c.getColumnIndexOrThrow(KEY_PATH));
-                    if (path != null) uris.add(Uri.parse(path));
+                    if (path != null) uris.add(parseScanPath(path));
                 }
             } finally {
                 c.close();
@@ -251,7 +262,7 @@ public enum ShortcutDbAdapter {
             try {
                 while (c.moveToNext()) {
                     String path = c.getString(c.getColumnIndexOrThrow(KEY_PATH));
-                    if (path != null) uris.add(Uri.parse(path));
+                    if (path != null) uris.add(parseScanPath(path));
                 }
             } finally {
                 c.close();
@@ -315,11 +326,20 @@ public enum ShortcutDbAdapter {
      * @return the (first) shortcut ID if this path is in the shortcut database
      */
     public long isShortcut(Context context, String path) {
+        if (path == null) return -1;
+        List<String> paths = new ArrayList<>();
+        addPathCandidates(paths, path);
+        StringBuilder selection = new StringBuilder(KEY_PATH).append(" IN (");
+        for (int i = 0; i < paths.size(); i++) {
+            if (i > 0) selection.append(", ");
+            selection.append("?");
+        }
+        selection.append(")");
         open(context);
         Cursor c = mDb.query(mDatabaseTable,
                 SHORTCUT_COLS,
-                KEY_PATH + " = ?",
-                new String[]{path},
+                selection.toString(),
+                paths.toArray(new String[0]),
                 null,
                 null,
                 null);
@@ -334,13 +354,28 @@ public enum ShortcutDbAdapter {
     }
 
     public boolean deleteShortcut(Context context, String uri) {
-        // Delete the shortcut stored in the provided row
-        boolean ret;
-        String [] where = {
-                uri, uri
-        };
+        if (uri == null) return false;
+        List<String> paths = new ArrayList<>();
+        addPathCandidates(paths, uri);
+        StringBuilder selection = new StringBuilder();
+        selection.append(KEY_PATH).append(" IN (");
+        for (int i = 0; i < paths.size(); i++) {
+            if (i > 0) selection.append(", ");
+            selection.append("?");
+        }
+        selection.append(") OR ").append(KEY_IPPATH).append(" IN (");
+        for (int i = 0; i < paths.size(); i++) {
+            if (i > 0) selection.append(", ");
+            selection.append("?");
+        }
+        selection.append(")");
+        String[] where = new String[paths.size() * 2];
+        for (int i = 0; i < paths.size(); i++) {
+            where[i] = paths.get(i);
+            where[paths.size() + i] = paths.get(i);
+        }
         open(context);
-        ret = mDb.delete(mDatabaseTable, KEY_PATH + " = ? OR "+KEY_IPPATH +" = ?", where) > 0;
+        boolean ret = mDb.delete(mDatabaseTable, selection.toString(), where) > 0;
         close();
         return ret;
     }

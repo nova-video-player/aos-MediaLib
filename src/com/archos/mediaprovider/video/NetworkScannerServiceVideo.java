@@ -622,8 +622,11 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         }
     }
     private static int mFoundFiles = 0;
-    private static final String IN_FOLDER_SELECT = "(" + MediaColumns.DATA + " LIKE ?||'%' OR " + MediaColumns.DATA + " LIKE ?||'%')";
+    private static final String IN_FOLDER_SELECT = "(" + MediaColumns.DATA + " LIKE (?||'%') ESCAPE '\\' OR "
+            + MediaColumns.DATA + " LIKE (?||'%') ESCAPE '\\' OR "
+            + MediaColumns.DATA + " LIKE (?||'%') ESCAPE '\\')";
     private static final String SELECT_ID = BaseColumns._ID + "=?";
+
     /** scans files into our db */
     void doScan(Uri what, long batchId) {
         if (log.isDebugEnabled()) log.debug("doScan {} (batch {})", what, batchId);
@@ -742,7 +745,12 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 // query database for all files we have already in that directory
                 // also match paths that an earlier release stored percent-encoded (spaces/brackets)
                 // so those rows are reconciled instead of being duplicated
-                String[] selectionArgs = new String[]{path, FileUtils.encodeUri(Uri.parse(path)).toString()};
+                String encodedPath = FileUtils.encodeUri(Uri.parse(path)).toString();
+                String decodedDirPath = FileUtils.decodeUri(Uri.parse(path));
+                String[] selectionArgs = new String[]{
+                        escapeLike(path),
+                        escapeLike(encodedPath),
+                        escapeLike(decodedDirPath)};
                 Cursor prescan = cr.query(VideoStoreInternal.FILES_SCANNED, PrescanItem.PROJECTION, IN_FOLDER_SELECT, selectionArgs, null);
                 // hashmap to contain all knows files + data, keyed by path
                 HashMap<String, PrescanItem> prescanItemsMap = new HashMap<String, NetworkScannerServiceVideo.PrescanItem>();
