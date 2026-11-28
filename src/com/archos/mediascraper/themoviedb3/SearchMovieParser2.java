@@ -102,7 +102,6 @@ public class SearchMovieParser2 {
                     searchMovieParserResult.resultsNoBanner.add(result);
                 } else {
                     if (log.isDebugEnabled()) log.debug("getSearchMovieParserResult: {} has backdrop_path {}{}", movie.title, ScraperImage.TMBL, movie.backdrop_path);
-                    // TODO MARC: this generates the thumb by resizing the large image: pass the two
                     result.setBackdropPath(movie.backdrop_path);
                     if (! isReleaseDateKnown) {
                         if (log.isDebugEnabled()) log.debug("getSearchMovieParserResult: set aside {} because release date is missing", movie.title);

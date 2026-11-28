@@ -308,7 +308,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         if (traktAction != null && videoInfo != null) {
                             final boolean wasBusy = mBusy;
                             mBusy = true;
-                            // TODO MARC no need of this
                             result = mTrakt.getLastActivity();
 
                             lastActivityFlag = getFlagsFromTraktLastActivity(result);

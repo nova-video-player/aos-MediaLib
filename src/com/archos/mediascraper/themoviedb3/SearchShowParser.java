@@ -124,7 +124,6 @@ public class SearchShowParser {
                         searchShowParserResult.resultsNoBanner.add(result);
                     } else {
                         if (log.isDebugEnabled()) log.debug("getSearchShowParserResult: {} has backdrop_path {}{} -> taking into account {} because banner/image exists and known airdate", series.name, ScraperImage.TMBL, series.backdrop_path, series.name);
-                        // TODO MARC: this generates the thumb by resizing the large image: pass the two
                         result.setBackdropPath(series.backdrop_path);
                         if (! isAirDateKnown) {
                             if (log.isDebugEnabled()) log.debug("getSearchShowParserResult: set aside {} because air date is missing", series.name);
