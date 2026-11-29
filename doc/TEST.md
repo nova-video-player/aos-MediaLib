@@ -91,6 +91,7 @@ Class command:
 - `com.archos.mediaprovider.video.DatabaseMigrationTest.testCreateAtVersion50StopsBeforeV51`
 - `com.archos.mediaprovider.video.DatabaseMigrationTest.testMigrationV43RecreatesScannerTriggers`
 - `com.archos.mediaprovider.video.DatabaseMigrationTest.testMigrationV51RebuildsArtworkTablesAndRestoresVideoView`
+- `com.archos.mediaprovider.video.DatabaseMigrationTest.populatedV62PreservesLegacyStateAndInstallsWatchTriggers` exercises legacy rows, both v63 triggers, the video view and the v64 provider-marker backfill.
 - `com.archos.mediaprovider.video.DatabaseMigrationTest.testFreshCreateCurrentSchema`
 - `com.archos.mediaprovider.video.DatabaseMigrationTest.testMigrationV55`
 
@@ -273,6 +274,13 @@ The class uses a local token endpoint. It covers the following cases:
 - `rejectedFallbackCannotClearReplacementLoginOrPrompt` delivers a 400 for the previous login.
 - `rejectedCurrentRefreshClearsCredentialsAndPrompts` delivers a 401 for the current login.
 - `unavailableRefreshEndpointKeepsCredentialsAndPrompts` delivers a 503 for the current login.
+
+### Playback watched status and history
+
+Run `PlaybackWatchedTest` for boundary selection, local persistence, account isolation,
+queue backoff, cleanup retries and stale sessions. Run `TraktTokenRefreshTest` for the
+HTTP requests and error handling. Both classes run in the MediaLib suite. The Video
+suite covers TV action ordering in `VideoDetailsPlaybackReturnTest`.
 
 ## Required checks by change type
 
