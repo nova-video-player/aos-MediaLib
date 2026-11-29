@@ -88,6 +88,13 @@ public class VideoDbInfo implements Parcelable {
     public String scraperOriginalLanguage = null;
     public String scraperTitleLanguage = null;
     public int traktSeen = -1;
+    public long providerCreditsMs;
+    public long providerDurationMs;
+
+    public long cachedCredits(long duration) {
+        return duration <= 0 || duration == providerDurationMs ? providerCreditsMs : 0;
+    }
+
     public long creditsStartMs = -1; // -1 legacy row, 0 evaluated without a marker
     public String watchSession;
     public long watchRevision;
@@ -140,6 +147,8 @@ public class VideoDbInfo implements Parcelable {
             VideoStore.Video.VideoColumns.WATCH_SESSION,
             VideoStore.Video.VideoColumns.WATCH_REVISION,
             VideoStore.Video.VideoColumns.RESUME_ACCOUNT,
+            VideoStore.Video.VideoColumns.PROVIDER_CREDITS_MS,
+            VideoStore.Video.VideoColumns.PROVIDER_DURATION_MS,
     };
 
     public static final int IDX_ID =                     0;
@@ -174,6 +183,13 @@ public class VideoDbInfo implements Parcelable {
     public static final int IDX_SCRAPER_S_IMDB_ID =     29;
     public static final int IDX_SCRAPER_ORIGINAL_LANGUAGE = 30;
     public static final int IDX_SCRAPER_TITLE_LANGUAGE = 31;
+    private static final int IDX_CREDITS_START_MS = 32;
+    private static final int IDX_WATCH_SESSION = 33;
+    private static final int IDX_WATCH_REVISION = 34;
+    private static final int IDX_RESUME_ACCOUNT = 35;
+    private static final int IDX_PROVIDER_CREDITS_MS = 36;
+    private static final int IDX_PROVIDER_DURATION_MS = 37;
+
     public static VideoDbInfo fromId(ContentResolver cr, long id) {
         if (id >= 0) {
             String[] selectionArgs = { String.valueOf(id) };
@@ -247,10 +263,12 @@ public class VideoDbInfo implements Parcelable {
             result.subtitleLanguage = c.getString(IDX_SUBTITLE_LANGUAGE);
             result.nbSubtitles = c.getInt(IDX_NB_SUBTITLES);
             result.traktSeen = c.getInt(IDX_TRAKT_SEEN);
-            result.creditsStartMs = c.getLong(32);
-            result.watchSession = c.getString(33);
-            result.watchRevision = c.getLong(34);
-            result.resumeAccount = c.getString(35);
+            result.providerCreditsMs = c.getLong(IDX_PROVIDER_CREDITS_MS);
+            result.providerDurationMs = c.getLong(IDX_PROVIDER_DURATION_MS);
+            result.creditsStartMs = c.getLong(IDX_CREDITS_START_MS);
+            result.watchSession = c.getString(IDX_WATCH_SESSION);
+            result.watchRevision = c.getLong(IDX_WATCH_REVISION);
+            result.resumeAccount = c.getString(IDX_RESUME_ACCOUNT);
             result.traktLibrary = c.getInt(IDX_TRAKT_LIBRARY);
             result.traktResume = c.getInt(IDX_TRAKT_RESUME);
             result.videoStereo = c.getInt(IDX_VIDEO_STEREO);
@@ -390,6 +408,8 @@ public class VideoDbInfo implements Parcelable {
         scraperOriginalLanguage = another.scraperOriginalLanguage;
         scraperTitleLanguage = another.scraperTitleLanguage;
         creditsStartMs = another.creditsStartMs;
+        providerCreditsMs = another.providerCreditsMs;
+        providerDurationMs = another.providerDurationMs;
         watchSession = another.watchSession;
         watchRevision = another.watchRevision;
         resumeAccount = another.resumeAccount;
@@ -435,6 +455,8 @@ public class VideoDbInfo implements Parcelable {
         scraperOriginalLanguage = in.readString();
         scraperTitleLanguage = in.readString();
         creditsStartMs = in.readLong();
+        providerCreditsMs = in.readLong();
+        providerDurationMs = in.readLong();
         watchSession = in.readString();
         watchRevision = in.readLong();
         resumeAccount = in.readString();
@@ -480,6 +502,8 @@ public class VideoDbInfo implements Parcelable {
         dest.writeString(scraperOriginalLanguage);
         dest.writeString(scraperTitleLanguage);
         dest.writeLong(creditsStartMs);
+        dest.writeLong(providerCreditsMs);
+        dest.writeLong(providerDurationMs);
         dest.writeString(watchSession);
         dest.writeLong(watchRevision);
         dest.writeString(resumeAccount);

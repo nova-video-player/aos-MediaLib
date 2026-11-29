@@ -1031,6 +1031,8 @@ public final class VideoStore {
              */
             
             public static final String ARCHOS_TRAKT_RESUME = "Archos_traktResume";
+            public static final String PROVIDER_CREDITS_MS = "provider_credits_ms";
+            public static final String PROVIDER_DURATION_MS = "provider_duration_ms";
             public static final String CREDITS_START_MS = "credits_start_ms";
             public static final String WATCH_SESSION = "watch_session";
             public static final String WATCH_REVISION = "watch_revision";

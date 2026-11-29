@@ -47,7 +47,7 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
     // that is what onCreate creates
     private static final int DATABASE_CREATE_VERSION = 36; // initial version for v1.0 of nova (archos was 10)
     // that is the current version
-    private static final int DATABASE_VERSION = 63;
+    private static final int DATABASE_VERSION = 64;
     private static final String DATABASE_NAME = "media.db";
 
     // (Integer.MAX_VALUE / 2) rounded to human readable form
@@ -1561,6 +1561,15 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
         return view;
     }
 
+    private static String addPlaybackViewColumns(String view, String columns) {
+        String anchor = "    Archos_traktResume,";
+        if (!view.contains(anchor)) throw new IllegalStateException("Missing playback columns anchor in video view");
+        return view.replace(anchor, columns + ",\n" + anchor);
+    }
+
+    private static final String CREATE_VIDEO_VIEW_V63 = addPlaybackViewColumns(CREATE_VIDEO_VIEW_V62,
+            "    credits_start_ms, watch_session, watch_revision, resume_account");
+
     // ------------- ---##[ Video Thumbnails     ]## ---------------------------
     public static final String VIDEOTHUMBNAIL_TABLE_NAME = "videothumbnails";
     private static final String CREATE_VIDEOTHUMBNAIL_TABLE =
@@ -2023,8 +2032,16 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
                     + "WHEN NEW.bookmark = -2 AND NEW.Archos_traktSeen = 2 BEGIN "
                     + "UPDATE files SET Archos_traktSeen = 0 WHERE _id = NEW._id; END");
             SQLiteUtils.dropView(db, VIDEO_VIEW_NAME);
-            db.execSQL(CREATE_VIDEO_VIEW_V62.replace("    Archos_traktResume,",
-                    "    credits_start_ms, watch_session, watch_revision, resume_account, Archos_traktResume,"));
+            db.execSQL(CREATE_VIDEO_VIEW_V63);
+        }
+        if (oldVersion < 64 && newVersion >= 64) {
+            db.execSQL("ALTER TABLE playback_watches ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE files ADD COLUMN provider_credits_ms INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE files ADD COLUMN provider_duration_ms INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("UPDATE files SET provider_credits_ms=credits_start_ms, provider_duration_ms=COALESCE(duration,0) "
+                    + "WHERE credits_start_ms>0");
+            SQLiteUtils.dropView(db, VIDEO_VIEW_NAME);
+            db.execSQL(addPlaybackViewColumns(CREATE_VIDEO_VIEW_V63, "    provider_credits_ms, provider_duration_ms"));
         }
     }
 

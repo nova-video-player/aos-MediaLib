@@ -61,8 +61,9 @@ public final class PlaybackWatched {
         values.putNull(VideoColumns.RESUME_ACCOUNT);
         ArrayList<ContentProviderOperation> ops = new ArrayList<>();
         ops.add(ContentProviderOperation.newUpdate(VIDEOS).withValues(values)
-                .withSelection("_id=? AND watch_revision=? AND watch_session IS NOT ?",
-                        new String[]{Long.toString(info.id), Long.toString(info.watchRevision), session})
+                .withSelection("_id=? AND watch_revision=? AND COALESCE(watch_session,'')=?",
+                        new String[]{Long.toString(info.id), Long.toString(info.watchRevision),
+                                info.watchSession == null ? "" : info.watchSession})
                 .withExpectedCount(1).build());
         String tmdbId = info.isShow ? info.scraperEpisodeId : info.scraperMovieId;
         int onlineId = 0;

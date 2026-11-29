@@ -31,6 +31,45 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 33)
 public class DatabaseMigrationTest {
 
+    @Test public void populatedV62PreservesLegacyStateAndInstallsWatchTriggers() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "watched_v62.db";
+        context.deleteDatabase(name);
+        try (VideoOpenHelper helper = new VideoOpenHelper(context, name, 62)) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            db.execSQL("INSERT INTO files(_id,remote_id,_data,media_type,volume_hidden,bookmark,Archos_traktSeen,Archos_traktResume) "
+                    + "VALUES(71,71,'/finished',3,0,-2,1,0),(72,72,'/unmarked',3,0,-1,2,0),"
+                    + "(73,73,'/partial',3,0,92000,0,-92)");
+        }
+        try (VideoOpenHelper helper = new VideoOpenHelper(context, name, 63)) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM video WHERE _id IN (71,72,73) "
+                    + "AND credits_start_ms=-1 AND watch_revision=0 AND watch_session IS NULL AND resume_account IS NULL"));
+            assertEquals("-2:1:0", legacyState(db, 71));
+            assertEquals("-1:2:0", legacyState(db, 72));
+            assertEquals("92000:0:-92", legacyState(db, 73));
+            db.execSQL("INSERT INTO playback_watches(session,file_id,watched_at,account,tmdb_id,episode) "
+                    + "VALUES('session',71,123,'link',1,0)");
+            db.execSQL("UPDATE files SET watch_revision=1, bookmark=-1, Archos_traktSeen=2 WHERE _id=71");
+            assertEquals("0", querySingleString(db, "SELECT count(*) FROM playback_watches"));
+            db.execSQL("UPDATE files SET watch_revision=2, bookmark=-2 WHERE _id=72");
+            assertEquals("-2:0:0", legacyState(db, 72));
+            db.execSQL("UPDATE files SET duration=100000, credits_start_ms=96000 WHERE _id=73");
+        }
+        try (VideoOpenHelper helper = new VideoOpenHelper(context, name, 64)) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            assertEquals("96000:100000", querySingleString(db,
+                    "SELECT provider_credits_ms || ':' || provider_duration_ms FROM video WHERE _id=73"));
+            assertTrue(columnExists(db, "playback_watches", "retry_after"));
+        } finally {
+            context.deleteDatabase(name);
+        }
+    }
+
+    private String legacyState(SQLiteDatabase db, int id) {
+        return querySingleString(db, "SELECT bookmark || ':' || Archos_traktSeen || ':' || Archos_traktResume FROM video WHERE _id=" + id);
+    }
+
     @Test
     public void testUpgradeFromEverySupportedVersion() {
         Context context = ApplicationProvider.getApplicationContext();
