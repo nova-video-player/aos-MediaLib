@@ -239,14 +239,11 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         float progress = intent.getFloatExtra("progress", -1);
                         if (videoInfo == null && videoID >= 0)
                             videoInfo = VideoDbInfo.fromId(getContentResolver(), videoID);
-                        String account = intent.getStringExtra("playback_account");
-                        boolean closeLive = account != null;
-                        if (!closeLive && videoInfo != null) account = videoInfo.resumeAccount;
-                        if (videoInfo != null && progress >= 0 && (account == null
-                                || account.equals(Trakt.playbackAccount(mPreferences)))
-                                && (closeLive || account == null || isCurrentPause(videoInfo))) {
+                        if (videoInfo != null && progress >= 0 && (videoInfo.resumeAccount == null
+                                || (videoInfo.resumeAccount.equals(Trakt.playbackAccount(mPreferences))
+                                        && isCurrentPause(videoInfo)))) {
                             result = mTrakt.postWatchingPause(videoInfo, progress);
-                            if (!closeLive && (result.status == Status.SUCCESS || result.status == Status.SUCCESS_ALREADY))
+                            if (result.status == Status.SUCCESS || result.status == Status.SUCCESS_ALREADY)
                                 acknowledgeResume(videoInfo, false);
                         }
                         mBusy = false;
@@ -254,8 +251,9 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         mBusy = false;
                         Status status = mNetworkState.isConnected() ? uploadPlaybackWatches() : Status.ERROR_NETWORK;
                         if (status == Status.ERROR_NETWORK) addListener();
-                        result = status == Status.SUCCESS ? Trakt.Result.getSuccess()
-                                : handleSyncStatus(status, FLAG_SYNC_TO_TRAKT_WATCHED, "playback watch");
+                        result = status == Status.ERROR_AUTH || status == Status.ERROR_ACCOUNT_LOCKED
+                                ? handleSyncStatus(status, FLAG_SYNC_TO_TRAKT_WATCHED, "playback watch")
+                                : Trakt.Result.get(status);
                     } else if (action.equals(INTENT_ACTION_MARK_AS)) {
                         // get last activity before doing some activity on trakt
                         traktAction = intent.getStringExtra("action");
@@ -757,9 +755,11 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     static Status uploadPlaybackWatches(ContentResolver resolver, Trakt trakt, String account) {
         if (account == null) return Status.SUCCESS;
+        long now = System.currentTimeMillis() / 1000L;
+        Status failure = Status.SUCCESS;
         try (Cursor c = resolver.query(PlaybackWatched.PENDING,
                 new String[]{"session", "tmdb_id", "episode", "watched_at", "attempted"},
-                "account=?", new String[]{account}, "watched_at")) {
+                "account=? AND retry_after<=?", new String[]{account, Long.toString(now)}, "watched_at, session")) {
             while (c != null && c.moveToNext()) {
                 String[] key = {c.getString(0), account};
                 VideoDbInfo item = new VideoDbInfo();
@@ -768,26 +768,42 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 item.lastTimePlayed = c.getLong(3);
                 if (item.isShow) item.scraperEpisodeId = c.getString(1);
                 else item.scraperMovieId = c.getString(1);
-                boolean recorded = false;
-                if (c.getInt(4) != 0) {
-                    Trakt.Result history = trakt.findPlaybackWatch(item);
-                    if (history.status != Status.SUCCESS && history.status != Status.SUCCESS_ALREADY)
-                        return history.status;
-                    recorded = history.status == Status.SUCCESS_ALREADY;
+                Status status = uploadPlaybackWatch(resolver, trakt, item, key, c.getInt(4));
+                if (status == Status.ERROR_AUTH || status == Status.ERROR_ACCOUNT_LOCKED) return status;
+                if (status == Status.SUCCESS) {
+                    resolver.delete(PlaybackWatched.PENDING, "session=? AND account=?", key);
+                } else {
+                    ContentValues delay = new ContentValues();
+                    delay.put("retry_after", now + 600);
+                    resolver.update(PlaybackWatched.PENDING, delay, "session=? AND account=?", key);
+                    log.warn("Playback history for TMDb {} deferred after {}", c.getString(1), status);
+                    failure = status;
                 }
-                if (!recorded) {
-                    ContentValues attempted = new ContentValues();
-                    attempted.put("attempted", 1);
-                    if (resolver.update(PlaybackWatched.PENDING, attempted, "session=? AND account=?", key) == 0)
-                        continue; // A later manual action cancelled this viewing.
-                    Trakt.Result result = trakt.postPlaybackWatch(item);
-                    if (result.status != Status.SUCCESS && result.status != Status.SUCCESS_ALREADY)
-                        return result.status;
-                }
-                resolver.delete(PlaybackWatched.PENDING, "session=? AND account=?", key);
             }
         }
-        return Status.SUCCESS;
+        return failure;
+    }
+
+    // Phase 1 can mean the history POST succeeded but its response was lost.
+    // Phase 2 retries only progress cleanup, including after process death.
+    private static Status uploadPlaybackWatch(ContentResolver resolver, Trakt trakt, VideoDbInfo item,
+                                               String[] key, int phase) {
+        if (phase < 2) {
+            Status history = phase == 1 ? trakt.findPlaybackWatch(item).status : Status.SUCCESS;
+            if (history == Status.SUCCESS) {
+                if (!setWatchPhase(resolver, key, 1)) return Status.SUCCESS;
+                history = trakt.postPlaybackWatch(item).status;
+            }
+            if (history != Status.SUCCESS && history != Status.SUCCESS_ALREADY) return history;
+            if (!setWatchPhase(resolver, key, 2)) return Status.SUCCESS;
+        }
+        return trakt.clearWatchedPlayback(item);
+    }
+
+    private static boolean setWatchPhase(ContentResolver resolver, String[] key, int phase) {
+        ContentValues values = new ContentValues();
+        values.put("attempted", phase);
+        return resolver.update(PlaybackWatched.PENDING, values, "session=? AND account=?", key) != 0;
     }
 
     private boolean isCurrentPause(VideoDbInfo sent) {
@@ -1392,7 +1408,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         }
 
         Trakt.Status playbackStatus = uploadPlaybackWatches();
-        if (playbackStatus != Status.SUCCESS)
+        if (playbackStatus == Status.ERROR_AUTH || playbackStatus == Status.ERROR_ACCOUNT_LOCKED)
             return handleSyncStatus(playbackStatus, flag, "uploadPlaybackWatches");
 
         long movieTime = Trakt.getLastTimeMovieWatched(mPreferences);
@@ -1957,12 +1973,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             // video playback with home button to save state
             startService(intent, false);
         }
-        public void endLiveWatching(VideoDbInfo videoInfo, float progress, String account) {
-            Intent intent = prepareIntent(INTENT_ACTION_WATCHING_PAUSE, videoInfo, progress, null);
-            intent.putExtra("playback_account", account);
-            startService(intent, false);
-        }
-
         public void watchingPause(VideoDbInfo videoInfo, float progress) {
             if (log.isDebugEnabled()) log.debug("watchingPause: send INTENT_ACTION_WATCHING_PAUSE");
             Intent intent = prepareIntent(INTENT_ACTION_WATCHING_PAUSE, videoInfo, progress, null);

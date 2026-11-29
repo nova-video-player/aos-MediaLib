@@ -556,12 +556,34 @@ public class Trakt {
         return markAs(action, param, isShow, 0);
     }
 
+    // The durable queue owns retries. Keep the HTTP outcome local to this call, including
+    // bodyless success for DELETE and 409 conflicts that must not invalidate an account.
+    private <T> retrofit2.Response<T> executeWatchRequest(retrofit2.Call<T> call) throws IOException {
+        if (!isCurrentLogin()) throw new SessionChangedException();
+        retrofit2.Response<T> response = call.execute();
+        if (!isCurrentLogin()) throw new SessionChangedException();
+        return response;
+    }
+
+    private static Status watchRequestStatus(retrofit2.Response<?> response) {
+        if (response.code() == 401) return Status.ERROR_AUTH;
+        if (response.code() == 423) return Status.ERROR_ACCOUNT_LOCKED;
+        return response.isSuccessful() && response.body() != null ? Status.SUCCESS : Status.ERROR;
+    }
+
     /** Resolve an ambiguous history POST using the original watch time before retrying it. */
     Result findPlaybackWatch(VideoDbInfo item) {
         OffsetDateTime at = Instant.ofEpochSecond(item.lastTimePlayed).atOffset(ZoneOffset.UTC);
-        List<HistoryEntry> entries = exec(mTraktV2.sync().history(null, 100, null,
-                at.minusSeconds(1), at.plusSeconds(1)));
-        if (entries == null) return handleRet(null, mLastExecException, null, ObjectType.NULL);
+        List<HistoryEntry> entries;
+        try {
+            retrofit2.Response<List<HistoryEntry>> response = executeWatchRequest(mTraktV2.sync().history(
+                    null, 100, null, at.minusSeconds(1), at.plusSeconds(1)));
+            Status status = watchRequestStatus(response);
+            if (status != Status.SUCCESS) return Result.get(status);
+            entries = response.body();
+        } catch (IOException e) {
+            return Result.get(e instanceof SessionChangedException ? Status.ERROR_AUTH : Status.ERROR_NETWORK);
+        }
         String expected = item.isShow ? item.scraperEpisodeId : item.scraperMovieId;
         for (HistoryEntry entry : entries) {
             if (entry.watched_at == null || entry.watched_at.toEpochSecond() != item.lastTimePlayed) continue;
@@ -573,6 +595,29 @@ public class Trakt {
             }
         }
         return Result.getSuccess();
+    }
+
+    /** Only clear progress that predates this watch. A later rewatch keeps its own resume. */
+    Status clearWatchedPlayback(VideoDbInfo item) {
+        OffsetDateTime cutoff = Instant.ofEpochSecond(item.lastTimePlayed).atOffset(ZoneOffset.UTC);
+        try {
+            retrofit2.Response<List<PlaybackResponse>> response = executeWatchRequest(
+                    mTraktV2.sync().playback(null, cutoff, null, null));
+            Status status = watchRequestStatus(response);
+            if (status != Status.SUCCESS) return status;
+            for (PlaybackResponse entry : response.body()) {
+                if (entry.id == null || entry.paused_at == null || entry.paused_at.isAfter(cutoff)) continue;
+                Integer id = null;
+                if (item.isShow && entry.episode != null && entry.episode.ids != null) id = entry.episode.ids.tmdb;
+                if (!item.isShow && entry.movie != null && entry.movie.ids != null) id = entry.movie.ids.tmdb;
+                if (id == null || !id.toString().equals(item.isShow ? item.scraperEpisodeId : item.scraperMovieId)) continue;
+                retrofit2.Response<Void> removed = executeWatchRequest(mTraktV2.sync().removePlayback(entry.id));
+                if (!removed.isSuccessful() && removed.code() != 404) return watchRequestStatus(removed);
+            }
+        } catch (IOException e) {
+            return e instanceof SessionChangedException ? Status.ERROR_AUTH : Status.ERROR_NETWORK;
+        }
+        return Status.SUCCESS;
     }
 
     private SyncItems historyItem(VideoDbInfo info) {
@@ -604,9 +649,19 @@ public class Trakt {
     Result postPlaybackWatch(VideoDbInfo info) {
         // A lost HTTP response can follow a successful POST. Only the durable queue retries,
         // after checking history for the same title and original watch time.
-        mLastExecException = null;
-        SyncResponse response = exec(mTraktV2.sync().addItemsToWatchedHistory(historyItem(info)), 0);
-        return handleRet(null, mLastExecException, response, Result.ObjectType.RESPONSE);
+        try {
+            retrofit2.Response<SyncResponse> response = executeWatchRequest(
+                    mTraktV2.sync().addItemsToWatchedHistory(historyItem(info)));
+            Status status = watchRequestStatus(response);
+            if (status == Status.SUCCESS && response.body().not_found != null) {
+                com.uwetrottmann.trakt5.entities.SyncErrors missing = response.body().not_found;
+                if (missing.movies != null && !missing.movies.isEmpty()
+                        || missing.episodes != null && !missing.episodes.isEmpty()) return Result.getError();
+            }
+            return Result.get(status);
+        } catch (IOException e) {
+            return Result.get(e instanceof SessionChangedException ? Status.ERROR_AUTH : Status.ERROR_NETWORK);
+        }
     }
 
     public Result removeFromLibrary(VideoDbInfo videoInfo) {

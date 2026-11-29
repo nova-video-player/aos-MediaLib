@@ -148,6 +148,63 @@ public class TraktTokenRefreshTest {
         assertTrue(requests.get(1), requests.get(1).contains("2023-11-14T22:13:20"));
     }
 
+    @Test public void cleanupDeletesOnlyOlderPlaybackOfTheWatchedTitle() {
+        java.util.List<String> requests = new java.util.ArrayList<>();
+        Trakt.MyTraktV2 client = new Trakt.MyTraktV2("key", "secret", "nova.trakt://auth") {
+            @Override protected void setOkHttpClientDefaults(OkHttpClient.Builder builder) {
+                super.setOkHttpClientDefaults(builder);
+                builder.addInterceptor(chain -> {
+                    Request request = chain.request();
+                    String path = request.url().encodedPath();
+                    requests.add(request.method() + " " + path);
+                    String json = "[]";
+                    int code = 200;
+                    if (path.equals("/sync/playback")) {
+                        assertTrue(request.url().queryParameter("end_at").startsWith("2023-11-14T22:13:20"));
+                        json = "[" + paused(7, 42, "22:12:00") + "," + paused(8, 42, "22:15:00")
+                                + "," + paused(9, 99, "22:12:00") + "]";
+                    } else if (path.equals("/sync/playback/7")) {
+                        code = 404; // Already removed after an earlier response was lost.
+                    }
+                    return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(code).message("Test response").body(ResponseBody.create(json, MediaType.get("application/json"))).build();
+                });
+            }
+        };
+        client.accessToken("old-access");
+        Trakt transport = new Trakt(app, client);
+        VideoDbInfo movie = new VideoDbInfo();
+        movie.scraperMovieId = "42";
+        movie.lastTimePlayed = 1_700_000_000L;
+        assertEquals(Trakt.Status.SUCCESS, transport.clearWatchedPlayback(movie));
+        assertEquals(java.util.Arrays.asList("GET /sync/playback", "DELETE /sync/playback/7"), requests);
+    }
+
+    private static String paused(int id, int movieId, String time) {
+        return "{\"id\":" + id + ",\"paused_at\":\"2023-11-14T" + time
+                + "Z\",\"movie\":{\"ids\":{\"tmdb\":" + movieId + "}}}";
+    }
+
+    @Test public void failedWatchRequestsClassifyEachResponseIndependently() {
+        java.util.Queue<Integer> codes = new java.util.ArrayDeque<>(java.util.Arrays.asList(423, 429, 409, 500));
+        Trakt.MyTraktV2 client = new Trakt.MyTraktV2("key", "secret", "nova.trakt://auth") {
+            @Override protected void setOkHttpClientDefaults(OkHttpClient.Builder builder) {
+                super.setOkHttpClientDefaults(builder);
+                builder.addInterceptor(chain -> new Response.Builder().request(chain.request())
+                        .protocol(Protocol.HTTP_1_1).code(codes.remove()).message("Test error")
+                        .body(ResponseBody.create("{}", MediaType.get("application/json"))).build());
+            }
+        };
+        client.accessToken("old-access");
+        Trakt transport = new Trakt(app, client);
+        VideoDbInfo movie = new VideoDbInfo();
+        movie.scraperMovieId = "42";
+        assertEquals(Trakt.Status.ERROR_ACCOUNT_LOCKED, transport.postPlaybackWatch(movie).status);
+        assertEquals(Trakt.Status.ERROR, transport.findPlaybackWatch(movie).status);
+        assertEquals(Trakt.Status.ERROR, transport.postPlaybackWatch(movie).status);
+        assertEquals(Trakt.Status.ERROR, transport.findPlaybackWatch(movie).status);
+    }
+
     private void replaceLogin() {
         Trakt.accessToken tokens = new Trakt.accessToken();
         tokens.access_token = "other-access";
