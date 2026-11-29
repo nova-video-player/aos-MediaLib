@@ -22,6 +22,11 @@ validation changes.
 - [`IN-OUTRO.md`](IN-OUTRO.md) - intro/outro segment providers, fusion, persistence,
   and playback-facing behavior.
 
+## Playback
+
+- [Mark a file watched](mark_file_watched.md) covers credits detection, resume bookmarks,
+  TV actions, and optional Trakt history.
+
 ## Synchronization
 
 - [`TRAKT.md`](TRAKT.md) - Trakt synchronization strategy, directionality, conflict
