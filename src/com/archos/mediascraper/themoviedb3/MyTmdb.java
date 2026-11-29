@@ -14,6 +14,8 @@
 
 package com.archos.mediascraper.themoviedb3;
 
+import android.util.LruCache;
+
 import com.archos.mediascraper.ScraperCache;
 import com.uwetrottmann.tmdb2.Tmdb;
 
@@ -31,6 +33,12 @@ public class MyTmdb extends Tmdb {
     private static final Logger log = LoggerFactory.getLogger(MyTmdb.class);
     private final static boolean CACHE = true;
     private final Cache mCache;
+
+    // The automatic scraper shares a client. Each manual refresh gets its own response caches,
+    // including for per-episode retries and English fallbacks within the same request.
+    final LruCache<String, ShowIdTvSearchResult> showResponses = new LruCache<>(100);
+    final LruCache<String, ShowIdSeasonSearchResult> seasonResponses = new LruCache<>(50);
+    final LruCache<String, ShowIdEpisodeSearchResult> episodeResponses = new LruCache<>(10);
 
     public MyTmdb(String apiKey, Cache cache) {
         super(apiKey);

@@ -36,10 +36,6 @@ import retrofit2.Response;
 public class ShowIdSeasonSearch {
     private static final Logger log = LoggerFactory.getLogger(ShowIdSeasonSearch.class);
 
-    // Cache season API responses to reduce redundant TMDb calls
-    // Key format: showId|season|language
-    private final static LruCache<String, ShowIdSeasonSearchResult> sShowCache = new LruCache<>(50);
-
     public static ShowIdSeasonSearchResult getSeasonShowResponse(String seasonKey, int showId, int season, String language, final boolean adultScrape, MyTmdb tmdb) {
         // Build image language filter: current language + "en" + "null" (language-neutral)
         // Avoid duplicates if current language is already "en"
@@ -51,8 +47,8 @@ public class ShowIdSeasonSearch {
 
         if (log.isDebugEnabled()) log.debug("getSeasonShowResponse: quering tmdb for showId {} season {} in {}", showId, season, language);
 
-        ShowIdSeasonSearchResult myResult = sShowCache.get(seasonKey);
-        if (log.isTraceEnabled()) debugLruCache(sShowCache);
+        ShowIdSeasonSearchResult myResult = tmdb.seasonResponses.get(seasonKey);
+        if (log.isTraceEnabled()) debugLruCache(tmdb.seasonResponses);
 
         if (myResult == null) {
             if (log.isDebugEnabled()) log.debug("getSeasonShowResponse: not in cache fetching s{} for showId {}", season, showId);
@@ -77,7 +73,7 @@ public class ShowIdSeasonSearch {
                         if (log.isDebugEnabled()) log.debug("getSeasonShowResponse: showId {} not found", showId);
                         // record INVALID answer
                         // Caching the NOT FOUND to save scrape again and getting same answer
-                        sShowCache.put(seasonKey, myResult);
+                        tmdb.seasonResponses.put(seasonKey, myResult);
                         break;
                     default:
                         if (seriesResponse.isSuccessful()) {
@@ -92,7 +88,7 @@ public class ShowIdSeasonSearch {
                                 myResult.status = ScrapeStatus.NOT_FOUND;
                             }
                             // record valid answer
-                            sShowCache.put(seasonKey, myResult);
+                            tmdb.seasonResponses.put(seasonKey, myResult);
                         } else { // an error at this point is PARSER related
                             if (log.isDebugEnabled()) log.debug("getSeasonShowResponse: error {}", seriesResponse.code());
                             myResult.status = ScrapeStatus.ERROR_PARSER;

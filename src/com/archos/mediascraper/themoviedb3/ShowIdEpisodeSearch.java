@@ -36,9 +36,6 @@ import retrofit2.Response;
 public class ShowIdEpisodeSearch {
     private static final Logger log = LoggerFactory.getLogger(ShowIdEpisodeSearch.class);
 
-    // In theory this is to buffer two consecutive requests in ShowScraper (or 4 if there is english)
-    private final static LruCache<String, ShowIdEpisodeSearchResult> sShowCache = new LruCache<>(10);
-
     public static ShowIdEpisodeSearchResult getEpisodeShowResponse(String episodeKey, int showId, int season, int episode, String language, final boolean adultScrape, MyTmdb tmdb) {
         // Build image language filter: current language + "en" + "null" (language-neutral)
         // Avoid duplicates if current language is already "en"
@@ -50,8 +47,8 @@ public class ShowIdEpisodeSearch {
 
         if (log.isDebugEnabled()) log.debug("getEpisodeShowResponse: quering tmdb for showId {} season {} episode {} in {}", showId, season, episode, language);
 
-        ShowIdEpisodeSearchResult myResult = sShowCache.get(episodeKey);
-        if (log.isTraceEnabled()) debugLruCache(sShowCache);
+        ShowIdEpisodeSearchResult myResult = tmdb.episodeResponses.get(episodeKey);
+        if (log.isTraceEnabled()) debugLruCache(tmdb.episodeResponses);
 
         if (myResult == null) {
             myResult = new ShowIdEpisodeSearchResult();
@@ -74,7 +71,7 @@ public class ShowIdEpisodeSearch {
                         }
                         if (log.isDebugEnabled()) log.debug("getEpisodeShowResponse: showId {} not found", showId);
                         // record valid answer
-                        sShowCache.put(episodeKey, myResult);
+                        tmdb.episodeResponses.put(episodeKey, myResult);
                         break;
                     default:
                         if (seriesResponse.isSuccessful()) {
@@ -89,7 +86,7 @@ public class ShowIdEpisodeSearch {
                                 myResult.status = ScrapeStatus.NOT_FOUND;
                             }
                             // record valid answer
-                            sShowCache.put(episodeKey, myResult);
+                            tmdb.episodeResponses.put(episodeKey, myResult);
                         } else { // an error at this point is PARSER related
                             if (log.isDebugEnabled()) log.debug("getEpisodeShowResponse: error {}", seriesResponse.code());
                             myResult.status = ScrapeStatus.ERROR_PARSER;

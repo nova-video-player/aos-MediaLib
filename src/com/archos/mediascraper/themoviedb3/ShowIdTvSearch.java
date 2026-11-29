@@ -35,12 +35,6 @@ import retrofit2.Response;
 public class ShowIdTvSearch {
     private static final Logger log = LoggerFactory.getLogger(ShowIdTvSearch.class);
 
-    // Cache API responses to reduce redundant TMDb calls for show metadata
-    // Complements ShowScraper4.sShowMetadataCache by caching at the API response level
-    // Key format: showId|language
-    private final static LruCache<String, ShowIdTvSearchResult> sShowCache = new LruCache<>(100);
-
-
     public static ShowIdTvSearchResult getTvShowResponse(String showKey, int showId, String language, final boolean adultScrape, MyTmdb tmdb) {
         // Build image language filter: current language + "en" + "null" (language-neutral)
         // Avoid duplicates if current language is already "en"
@@ -51,8 +45,8 @@ public class ShowIdTvSearch {
             put("include_adult", String.valueOf(adultScrape));
         }};
 
-        ShowIdTvSearchResult myResult = sShowCache.get(showKey);
-        if (log.isTraceEnabled()) debugLruCache(sShowCache);
+        ShowIdTvSearchResult myResult = tmdb.showResponses.get(showKey);
+        if (log.isTraceEnabled()) debugLruCache(tmdb.showResponses);
 
         if (myResult == null) {
             myResult = new ShowIdTvSearchResult();
@@ -75,7 +69,7 @@ public class ShowIdTvSearch {
                         }
                         if (log.isDebugEnabled()) log.debug("getTvShowResponse: showId {} not found", showId);
                         // record valid answer
-                        sShowCache.put(showKey, myResult);
+                        tmdb.showResponses.put(showKey, myResult);
                         break;
                     default:
                         if (seriesResponse.isSuccessful()) {
@@ -90,7 +84,7 @@ public class ShowIdTvSearch {
                                 myResult.status = ScrapeStatus.NOT_FOUND;
                             }
                             // record valid answer
-                            sShowCache.put(showKey, myResult);
+                            tmdb.showResponses.put(showKey, myResult);
                         } else { // an error at this point is PARSER related
                             if (log.isDebugEnabled()) log.debug("getTvShowResponse: error {}", seriesResponse.code());
                             myResult.status = ScrapeStatus.ERROR_PARSER;
