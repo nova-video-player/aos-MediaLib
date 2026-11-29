@@ -18,6 +18,7 @@ import com.archos.mediascraper.Scraper;
 import com.archos.mediascraper.SearchResult;
 import com.archos.mediascraper.ShowTags;
 import com.archos.mediascraper.ShowUtils;
+import com.archos.mediascraper.TagsFactory;
 import com.archos.mediascraper.themoviedb3.MyTmdb;
 import com.archos.mediascraper.themoviedb3.ShowIdImagesParser;
 
@@ -43,18 +44,21 @@ public class ManualShowRefreshTest {
     private int seasonRequests;
     private int episodeRequests;
 
+    private Application app;
     private ShowScraper4 scraper;
     private SearchResult result;
+    private ShowTags initial;
+    private long showId;
     private boolean failSecondSeason;
 
     @Before
     public void setUp() throws Exception {
-        Application app = RuntimeEnvironment.getApplication();
+        app = RuntimeEnvironment.getApplication();
         ArchosUtils.setGlobalContext(app);
         Robolectric.setupContentProvider(VideoProvider.class, ScraperStore.AUTHORITY);
         VideoDb.get(app).delete(ScraperTables.SHOW_TABLE_NAME,
                 ScraperStore.Show.ONLINE_ID + "=?", new String[] { "1838" });
-        ShowTags initial = new ShowTags();
+        initial = new ShowTags();
         initial.setTitle("Example");
         initial.setOnlineId(1838);
         initial.setPlot("Stored plot");
@@ -62,7 +66,8 @@ public class ManualShowRefreshTest {
         initial.setGenreIds("18");
         initial.addDefaultPosterTMDB(app, "/selected.jpg");
         initial.getDefaultPoster().getLargeFileF().createNewFile();
-        assertTrue(initial.save(app, 0) > 0);
+        showId = initial.save(app, 0);
+        assertTrue(showId > 0);
 
         scraper = new ShowScraper4(app) {
             @Override MyTmdb newRefreshClient() {
@@ -80,6 +85,40 @@ public class ManualShowRefreshTest {
         still.setEpisodePicture("/still.jpg", app, false);
         still.getEpisodePicture().getLargeFileF().createNewFile();
         ShowIdImagesParser.genBackdrop("Example", "/bd1.jpg", "en", app).getLargeFileF().createNewFile();
+    }
+
+    @Test
+    public void confirmedRefreshPersistsNewSeriesDetailsAndKeepsSelectedArtwork() throws Exception {
+        Bundle options = new Bundle();
+        options.putBoolean(Scraper.ITEM_REQUEST_ALL_EPISODES, true);
+        options.putBoolean(Scraper.ITEM_REQUEST_REFRESH_SHOW_METADATA, true);
+        assertTrue(scraper.getDetailsInternal(result, options).isOkay()); // preview
+
+        options.putBoolean(Scraper.ITEM_REQUEST_ALL_SEASONS, true);
+        for (revision = 1; revision <= 2; revision++) {
+            ShowIdImagesParser.genBackdrop("Example", "/bd" + revision + ".jpg", "en", app)
+                    .getLargeFileF().createNewFile();
+            ScrapeDetailResult detail = scraper.getDetailsInternal(result, options);
+            assertTrue(detail.isOkay());
+            EpisodeTags refreshed = (EpisodeTags) detail.tag;
+            assertEquals("Episode " + revision, refreshed.getPlot());
+            assertEquals(showId, refreshed.getShowTags().save(app, 0));
+
+            ShowTags saved = TagsFactory.buildShowTagsOnlineId(app, 1838);
+            assertEquals("Series " + revision, saved.getPlot());
+            assertEquals("fr", saved.getTitleLanguage());
+            assertEquals("18", saved.getGenreIds());
+            assertEquals(initial.getDefaultPoster().getLargeUrl(), saved.getDefaultPoster().getLargeUrl());
+            assertEquals(1 + revision, saved.getAllPostersInDb(app).size());
+            assertTrue(saved.getPosters().stream().anyMatch(image ->
+                    image.getSeason() == 1 && image.getLargeUrl().endsWith("/season.jpg")));
+            assertEquals(revision, saved.getBackdrops().size());
+            assertTrue(saved.getDefaultBackdrop().getLargeUrl().endsWith("/bd1.jpg"));
+            assertTrue(saved.getBackdrops().stream().anyMatch(image ->
+                    image.getLargeUrl().endsWith("/bd" + revision + ".jpg")));
+        }
+        assertEquals(3, showRequests);
+        assertEquals(3, seasonRequests);
     }
 
     @Test

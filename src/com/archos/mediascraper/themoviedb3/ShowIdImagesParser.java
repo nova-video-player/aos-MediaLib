@@ -38,6 +38,11 @@ public class ShowIdImagesParser {
 
     public static ShowIdImagesResult getResult(String showTitle, TvShow tvShow, String language, Context context) {
 
+        return getResult(showTitle, tvShow, language, context, false);
+    }
+
+    public static ShowIdImagesResult getResult(String showTitle, TvShow tvShow, String language,
+                                                Context context, boolean separateSeasonPosters) {
         Images images = tvShow.images;
 
         ShowIdImagesResult result = new ShowIdImagesResult();
@@ -52,18 +57,10 @@ public class ShowIdImagesParser {
 
         if (log.isDebugEnabled()) log.debug("getResult: global {} poster {}, backdrop {}", showTitle, tvShow.poster_path, tvShow.backdrop_path);
 
-        posters.add(genPoster(showTitle, tvShow.poster_path, language, true, context));
-        backdrops.add(genBackdrop(showTitle, tvShow.backdrop_path, language, context));
-
-        int i = 0;
-        for (TvSeason season : tvShow.seasons) {
-            i += 1;
-            if (season != null) {
-                if (log.isDebugEnabled()) log.debug("getResult: {} s{} poster {}", showTitle, i, season.poster_path);
-                if (season.poster_path != null && !"null".equals(season.poster_path))
-                    posters.add(genPoster(showTitle, season.poster_path, language, false, context));
-            }
-        }
+        if (tvShow.poster_path != null)
+            posters.add(genPoster(showTitle, tvShow.poster_path, language, true, context));
+        if (tvShow.backdrop_path != null)
+            backdrops.add(genBackdrop(showTitle, tvShow.backdrop_path, language, context));
 
         if (images != null && images.posters != null)
             for (Image poster : images.posters)
@@ -105,6 +102,18 @@ public class ShowIdImagesParser {
             }
         }
         tempBackdrops = new ArrayList<>(uniqueBackdrops.values());
+
+        if (tvShow.seasons != null) {
+            for (TvSeason season : tvShow.seasons) {
+                if (season == null || season.poster_path == null || "null".equals(season.poster_path)) continue;
+                // The database has one row per image file. A poster offered for the whole
+                // series must remain available in its picker even if a season also uses it.
+                if (separateSeasonPosters && uniquePosters.containsKey(season.poster_path)) continue;
+                ScraperImage poster = genPoster(showTitle, season.poster_path, language, false, context);
+                if (separateSeasonPosters && season.season_number != null) poster.setSeason(season.season_number);
+                posters.add(poster);
+            }
+        }
 
         for(Pair<Image, String> poster : tempPosters) {
             if (log.isDebugEnabled()) log.debug("getResult: generating ScraperImage for poster for {}, large={}{}", showTitle, ScraperImage.TMPL, poster.first.file_path);

@@ -480,12 +480,14 @@ public class ShowScraper4 extends BaseScraper2 {
                     // now we have the number of seasons if we need getAllEpisodes
                     number_of_seasons = showIdTvSearchResult.tvShow.number_of_seasons;
                     if (number_of_seasons < season) log.warn("getDetailsInternal: season ({}) > number_of_seasons ({})", season, number_of_seasons);
-                    // no need to do this if show known
-                    if (!isShowKnown) {
+                    if (!isShowKnown || fetchAllSeasons) {
                         if (log.isDebugEnabled()) log.debug("getDetailsInternal: get all images for show {}", showId);
 
                         // get show posters and backdrops
-                        searchImages = ShowIdImagesParser.getResult(showTags.getTitle(), showIdTvSearchResult.tvShow, lang, mContext);
+                        searchImages = ShowIdImagesParser.getResult(showTags.getTitle(), showIdTvSearchResult.tvShow,
+                                lang, mContext, fetchAllSeasons);
+                    }
+                    if (!isShowKnown) {
                         if (!searchImages.backdrops.isEmpty())
                             showTags.setBackdrops(searchImages.backdrops);
                         else if (log.isDebugEnabled()) log.debug("getDetailsInternal: backdrops empty!");
@@ -533,6 +535,14 @@ public class ShowScraper4 extends BaseScraper2 {
                     return new ScrapeDetailResult(null, true, null, ScrapeStatus.ERROR_PARSER, null);
                 }
                 if (refreshedShowMetadata != null) {
+                    if (searchImages != null) {
+                        boolean hadPoster = showTags.getDefaultPoster() != null;
+                        boolean hadBackdrop = showTags.getDefaultBackdrop() != null;
+                        showTags.mergeSeriesDescriptionAndArtwork(refreshedShowMetadata.getPlot(),
+                                searchImages.posters, searchImages.backdrops);
+                        if (!hadPoster && showTags.getDefaultPoster() != null) showTags.downloadPoster(mContext);
+                        if (!hadBackdrop && showTags.getDefaultBackdrop() != null) showTags.downloadBackdrop(mContext);
+                    }
                     showTags.setOriginalLanguage(refreshedShowMetadata.getOriginalLanguage());
                     showTags.setOriginalTitle(refreshedShowMetadata.getOriginalTitle());
                     showTags.setSpokenLanguages(refreshedShowMetadata.getSpokenLanguages().isEmpty()

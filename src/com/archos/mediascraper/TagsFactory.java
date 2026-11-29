@@ -1109,6 +1109,8 @@ public class TagsFactory {
                         ScraperStore.Show.ID,                   // 9
                         ScraperStore.Show.COVER,                // 10
                         ScraperStore.Show.BACKDROP,             // 11
+                        ScraperStore.Show.TITLE_LANGUAGE,
+                        ScraperStore.Show.GENRE_IDS,
                 }, null, null, null);
         if (c != null && c.moveToFirst())
             showId = c.getLong(9);
@@ -1132,6 +1134,10 @@ public class TagsFactory {
                 showTags.setPlot(c.getString(4));
                 showTags.setOnlineId(c.getLong(5));
                 showTags.setImdbId(c.getString(6));
+                int titleLanguage = c.getColumnIndex(ScraperStore.Show.TITLE_LANGUAGE);
+                if (titleLanguage >= 0) showTags.setTitleLanguage(c.getString(titleLanguage));
+                int genreIds = c.getColumnIndex(ScraperStore.Show.GENRE_IDS);
+                if (genreIds >= 0) showTags.setGenreIds(c.getString(genreIds));
                 posterId = c.getLong(7);
                 backdropId = c.getLong(8);
                 int coverIdx = c.getColumnIndex(ScraperStore.Show.COVER);
