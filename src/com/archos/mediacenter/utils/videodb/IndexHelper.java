@@ -410,7 +410,9 @@ public class IndexHelper implements LoaderManager.LoaderCallbacks<Cursor>, Loade
                 if (log.isDebugEnabled()) log.debug("position: {} - id: {}", snapshot.resume, snapshot.id);
                 if (snapshot.id != -1) {
                     int playerParams = VideoStore.paramsFromTracks(snapshot.audioTrack, snapshot.subtitleTrack);
-                    final String where = VideoStore.Video.VideoColumns._ID + " = " + snapshot.id;
+                    final String where = "_id = ? AND watch_revision = ? AND COALESCE(watch_session, '') = ?";
+                    final String[] args = {Long.toString(snapshot.id), Long.toString(snapshot.watchRevision),
+                            snapshot.watchSession == null ? "" : snapshot.watchSession};
                     ContentResolver resolver = mContext.getContentResolver();
                     ContentValues values = new ContentValues(8);
                     values.put(VideoStore.Video.VideoColumns.ARCHOS_BOOKMARK, snapshot.bookmark);
@@ -420,12 +422,16 @@ public class IndexHelper implements LoaderManager.LoaderCallbacks<Cursor>, Loade
                     values.put(VideoStore.Video.VideoColumns.ARCHOS_PLAYER_SUBTITLE_DELAY, snapshot.subtitleDelay);
                     values.put(VideoStore.Video.VideoColumns.ARCHOS_PLAYER_SUBTITLE_RATIO, snapshot.subtitleRatio);
                     values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, snapshot.lastTimePlayed);
-                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, snapshot.traktResume);
+                    if (snapshot.creditsStartMs < 0) {
+                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, snapshot.traktResume);
+                    } else {
+                        values.put(VideoStore.Video.VideoColumns.CREDITS_START_MS, snapshot.creditsStartMs);
+                    }
                     if (snapshot.subtitleLanguage != null && !snapshot.subtitleLanguage.isEmpty())
                         values.put(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE, snapshot.subtitleLanguage);
                     else
                         values.putNull(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE);
-                    resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, where, null);
+                    if (resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, where, args) == 0) return;
                 }
                 if (log.isDebugEnabled()) log.debug("mExportDb: {} - isLocal: {} isSlowRemote {}", exportDb, FileUtils.isLocal(snapshot.uri), FileUtils.isSlowRemote(snapshot.uri));
                 if (exportDb && !FileUtils.isLocal(snapshot.uri) && snapshot.duration > 0

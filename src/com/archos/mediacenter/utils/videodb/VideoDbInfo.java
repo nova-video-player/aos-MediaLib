@@ -88,6 +88,10 @@ public class VideoDbInfo implements Parcelable {
     public String scraperOriginalLanguage = null;
     public String scraperTitleLanguage = null;
     public int traktSeen = -1;
+    public long creditsStartMs = -1; // -1 legacy row, 0 evaluated without a marker
+    public String watchSession;
+    public long watchRevision;
+    public String resumeAccount;
     public int traktLibrary = -1;
     public int traktResume = 0; // a negative value means -> has been set but not synchronized with trakt
     public int videoStereo = -1;
@@ -132,6 +136,10 @@ public class VideoDbInfo implements Parcelable {
             VideoStore.Video.VideoColumns.SCRAPER_S_IMDB_ID,            // 29
             VideoStore.Video.VideoColumns.SCRAPER_ORIGINAL_LANGUAGE,    // 30
             VideoStore.Video.VideoColumns.SCRAPER_TITLE_LANGUAGE,       // 31
+            VideoStore.Video.VideoColumns.CREDITS_START_MS,
+            VideoStore.Video.VideoColumns.WATCH_SESSION,
+            VideoStore.Video.VideoColumns.WATCH_REVISION,
+            VideoStore.Video.VideoColumns.RESUME_ACCOUNT,
     };
 
     public static final int IDX_ID =                     0;
@@ -239,6 +247,10 @@ public class VideoDbInfo implements Parcelable {
             result.subtitleLanguage = c.getString(IDX_SUBTITLE_LANGUAGE);
             result.nbSubtitles = c.getInt(IDX_NB_SUBTITLES);
             result.traktSeen = c.getInt(IDX_TRAKT_SEEN);
+            result.creditsStartMs = c.getLong(32);
+            result.watchSession = c.getString(33);
+            result.watchRevision = c.getLong(34);
+            result.resumeAccount = c.getString(35);
             result.traktLibrary = c.getInt(IDX_TRAKT_LIBRARY);
             result.traktResume = c.getInt(IDX_TRAKT_RESUME);
             result.videoStereo = c.getInt(IDX_VIDEO_STEREO);
@@ -377,6 +389,10 @@ public class VideoDbInfo implements Parcelable {
         scraperCollectionID = another.scraperCollectionID;
         scraperOriginalLanguage = another.scraperOriginalLanguage;
         scraperTitleLanguage = another.scraperTitleLanguage;
+        creditsStartMs = another.creditsStartMs;
+        watchSession = another.watchSession;
+        watchRevision = another.watchRevision;
+        resumeAccount = another.resumeAccount;
     }
 
     @SuppressWarnings("deprecation") // readParcelable: API 33+ branch uses typed form; else branch suppressed
@@ -418,6 +434,10 @@ public class VideoDbInfo implements Parcelable {
         scraperCollectionID = in.readInt();
         scraperOriginalLanguage = in.readString();
         scraperTitleLanguage = in.readString();
+        creditsStartMs = in.readLong();
+        watchSession = in.readString();
+        watchRevision = in.readLong();
+        resumeAccount = in.readString();
     }
 
     @Override
@@ -459,6 +479,10 @@ public class VideoDbInfo implements Parcelable {
         dest.writeInt(scraperCollectionID);
         dest.writeString(scraperOriginalLanguage);
         dest.writeString(scraperTitleLanguage);
+        dest.writeLong(creditsStartMs);
+        dest.writeString(watchSession);
+        dest.writeLong(watchRevision);
+        dest.writeString(resumeAccount);
     }
 
     public static final Parcelable.Creator<VideoDbInfo> CREATOR = new Parcelable.Creator<VideoDbInfo>() {

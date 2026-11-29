@@ -1031,6 +1031,10 @@ public final class VideoStore {
              */
             
             public static final String ARCHOS_TRAKT_RESUME = "Archos_traktResume";
+            public static final String CREDITS_START_MS = "credits_start_ms";
+            public static final String WATCH_SESSION = "watch_session";
+            public static final String WATCH_REVISION = "watch_revision";
+            public static final String RESUME_ACCOUNT = "resume_account";
             
             /**
              * Private archos flag to store if video is 3D, and which type if it is.

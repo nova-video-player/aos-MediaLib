@@ -47,7 +47,7 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
     // that is what onCreate creates
     private static final int DATABASE_CREATE_VERSION = 36; // initial version for v1.0 of nova (archos was 10)
     // that is the current version
-    private static final int DATABASE_VERSION = 62;
+    private static final int DATABASE_VERSION = 63;
     private static final String DATABASE_NAME = "media.db";
 
     // (Integer.MAX_VALUE / 2) rounded to human readable form
@@ -2007,6 +2007,24 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
             ScraperTables.upgradeTo(db, 62);
             ScraperTables.backfillGenreIds(db, mContext);
             db.execSQL(CREATE_VIDEO_VIEW_V62);
+        }
+        if (oldVersion < 63 && newVersion >= 63) {
+            db.execSQL("ALTER TABLE files ADD COLUMN credits_start_ms INTEGER NOT NULL DEFAULT -1");
+            db.execSQL("ALTER TABLE files ADD COLUMN watch_session TEXT");
+            db.execSQL("ALTER TABLE files ADD COLUMN watch_revision INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE files ADD COLUMN resume_account TEXT");
+            db.execSQL("CREATE TABLE playback_watches (session TEXT PRIMARY KEY, file_id INTEGER NOT NULL "
+                    + "REFERENCES files(_id) ON UPDATE CASCADE ON DELETE CASCADE, watched_at INTEGER NOT NULL, "
+                    + "account TEXT NOT NULL, tmdb_id INTEGER NOT NULL, episode INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE TRIGGER cancel_playback_watches AFTER UPDATE OF watch_revision ON files "
+                    + "WHEN NEW.bookmark = -1 BEGIN "
+                    + "DELETE FROM playback_watches WHERE file_id = NEW._id; END");
+            db.execSQL("CREATE TRIGGER supersede_pending_unmark AFTER UPDATE OF watch_revision ON files "
+                    + "WHEN NEW.bookmark = -2 AND NEW.Archos_traktSeen = 2 BEGIN "
+                    + "UPDATE files SET Archos_traktSeen = 0 WHERE _id = NEW._id; END");
+            SQLiteUtils.dropView(db, VIDEO_VIEW_NAME);
+            db.execSQL(CREATE_VIDEO_VIEW_V62.replace("    Archos_traktResume,",
+                    "    credits_start_ms, watch_session, watch_revision, resume_account, Archos_traktResume,"));
         }
     }
 
