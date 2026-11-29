@@ -84,7 +84,20 @@ public class Trakt {
     public static final String TRAKT_ISSUE_REFRESH_TOKEN = "TRAKT_ISSUE_REFRESH_TOKEN";
     private static String API_KEY;
     private static String API_SECRET;
-    public static final int SCROBBLE_THRESHOLD = 90;
+    /** Legacy public API for callers with percentage-only progress. */
+    public static final int SCROBBLE_THRESHOLD = com.archos.mediacenter.utils.videodb.PlaybackWatched.FALLBACK_PERCENT;
+    private static final String KEY_PLAYBACK_ACCOUNT = "trakt_playback_account";
+
+    /** Identifies one explicit link across token refresh and process death. */
+    public static synchronized String playbackAccount(SharedPreferences prefs) {
+        if (getAccessTokenFromPreferences(prefs) == null) return null;
+        String account = prefs.getString(KEY_PLAYBACK_ACCOUNT, null);
+        if (account == null) {
+            account = java.util.UUID.randomUUID().toString();
+            prefs.edit().putString(KEY_PLAYBACK_ACCOUNT, account).apply();
+        }
+        return account;
+    }
     /** Minimum progress percentage to record as a Trakt resume point: ignore accidental short plays. */
     public static final float RESUME_THRESHOLD_PERCENT = 1.0f;
     /** Minimum play duration in milliseconds to record as a Trakt resume point (30 seconds). */
@@ -543,35 +556,57 @@ public class Trakt {
         return markAs(action, param, isShow, 0);
     }
 
-    public Result markAs(final String action, VideoDbInfo videoInfo) {
-        if (videoInfo.isScraped) {
-            if (videoInfo.isShow) {
-                SyncEpisode se = new SyncEpisode();
-                EpisodeIds ei = new EpisodeIds();
-                ei.tmdb = Integer.valueOf(videoInfo.scraperEpisodeId);
-                se.id(ei);
-                // note that lastTimePlayed should always be >0 since filtered before call to avoid syncing not viewed videos
-                if(videoInfo.lastTimePlayed>0) {
-                    se.watchedAt(OffsetDateTime.parse(getDateFormat(videoInfo.lastTimePlayed)));
-                }
-                SyncItems sitems = new SyncItems();
-                sitems.episodes(se);
-
-                return markAs(action, sitems, videoInfo.isShow);
-            } else {
-                SyncMovie sm = new SyncMovie();
-                MovieIds mi = new MovieIds();
-                mi.tmdb = Integer.valueOf(videoInfo.scraperMovieId);
-                if(videoInfo.lastTimePlayed>0)
-                    sm.watchedAt(OffsetDateTime.parse(getDateFormat(videoInfo.lastTimePlayed)));
-                sm.id(mi);
-                SyncItems sitems = new SyncItems();
-                sitems.movies(sm);
-                return markAs(action, sitems, videoInfo.isShow);
+    /** Resolve an ambiguous history POST using the original watch time before retrying it. */
+    Result findPlaybackWatch(VideoDbInfo item) {
+        OffsetDateTime at = Instant.ofEpochSecond(item.lastTimePlayed).atOffset(ZoneOffset.UTC);
+        List<HistoryEntry> entries = exec(mTraktV2.sync().history(null, 100, null,
+                at.minusSeconds(1), at.plusSeconds(1)));
+        if (entries == null) return handleRet(null, mLastExecException, null, ObjectType.NULL);
+        String expected = item.isShow ? item.scraperEpisodeId : item.scraperMovieId;
+        for (HistoryEntry entry : entries) {
+            if (entry.watched_at == null || entry.watched_at.toEpochSecond() != item.lastTimePlayed) continue;
+            Integer id = null;
+            if (item.isShow && entry.episode != null && entry.episode.ids != null) id = entry.episode.ids.tmdb;
+            if (!item.isShow && entry.movie != null && entry.movie.ids != null) id = entry.movie.ids.tmdb;
+            if (id != null && expected.equals(id.toString())) {
+                return Result.get(Status.SUCCESS_ALREADY);
             }
-        } else {
-            return Result.getError();
         }
+        return Result.getSuccess();
+    }
+
+    private SyncItems historyItem(VideoDbInfo info) {
+        SyncItems items = new SyncItems();
+        OffsetDateTime at = info.lastTimePlayed > 0
+                ? Instant.ofEpochSecond(info.lastTimePlayed).atOffset(ZoneOffset.UTC) : null;
+        if (info.isShow) {
+            SyncEpisode episode = new SyncEpisode();
+            EpisodeIds ids = new EpisodeIds();
+            ids.tmdb = Integer.valueOf(info.scraperEpisodeId);
+            episode.id(ids);
+            if (at != null) episode.watchedAt(at);
+            items.episodes(episode);
+        } else {
+            SyncMovie movie = new SyncMovie();
+            MovieIds ids = new MovieIds();
+            ids.tmdb = Integer.valueOf(info.scraperMovieId);
+            movie.id(ids);
+            if (at != null) movie.watchedAt(at);
+            items.movies(movie);
+        }
+        return items;
+    }
+
+    public Result markAs(final String action, VideoDbInfo info) {
+        return info.isScraped ? markAs(action, historyItem(info), info.isShow) : Result.getError();
+    }
+
+    Result postPlaybackWatch(VideoDbInfo info) {
+        // A lost HTTP response can follow a successful POST. Only the durable queue retries,
+        // after checking history for the same title and original watch time.
+        mLastExecException = null;
+        SyncResponse response = exec(mTraktV2.sync().addItemsToWatchedHistory(historyItem(info)), 0);
+        return handleRet(null, mLastExecException, response, Result.ObjectType.RESPONSE);
     }
 
     public Result removeFromLibrary(VideoDbInfo videoInfo) {
@@ -1157,6 +1192,7 @@ public class Trakt {
             new TraktService.Client(context, null, false).wipe();
         }
         sLoginGeneration++;
+        editor.putString(KEY_PLAYBACK_ACCOUNT, java.util.UUID.randomUUID().toString());
         editor.putString(KEY_TRAKT_ACCESS_TOKEN, token.access_token)
                 .putString(KEY_TRAKT_REFRESH_TOKEN, token.refresh_token)
                 .putBoolean(KEY_TRAKT_ACCOUNT_LOCKED, false)
@@ -1322,6 +1358,7 @@ public class Trakt {
             editor.remove(Trakt.KEY_TRAKT_SHA1);
             editor.remove(Trakt.KEY_TRAKT_LIVE_SCROBBLING);
             editor.remove(Trakt.KEY_TRAKT_SYNC_COLLECTION);
+            editor.remove(KEY_PLAYBACK_ACCOUNT);
             editor.remove(Trakt.KEY_TRAKT_ACCESS_TOKEN);
             editor.remove(Trakt.KEY_TRAKT_REFRESH_TOKEN);
         }

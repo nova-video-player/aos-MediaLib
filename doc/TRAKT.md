@@ -108,9 +108,7 @@ if (remote.paused_at > local.lastTimePlayed ||
 - `isSameTraktVideo()` matches the Trakt movie or episode to its local row.
 - `remoteResumeWins()` implements the timestamp-first rule shared by upload and download.
 - `shouldUpdateLastPlayed()` applies the winning remote playback timestamp to ordering in Recently Played.
-- `shouldImportRemoteResume()` preserves the additional safeguards: changed progress, not already watched, not end-of-file, and non-zero progress.
-
-All resume sync paths, including the retained legacy path, use these helpers so their policy stays identical.
+- `shouldImportRemoteResume()` rejects zero progress and preserves the EOF bookmark. A file marked watched during playback can retain a positive bookmark. A strictly newer remote rewatch before its credits boundary can update that bookmark while preserving the watched flag.
 
 ## Playback Progress Synchronization
 
@@ -124,21 +122,11 @@ mTraktClient.watching(videoInfo, progress);
 mHandler.postDelayed(mTraktWatchingRunnable, WATCHING_DELAY_MS);
 ```
 
-**Pause/Stop Events**:
-```java
-// On pause
-pauseTrakt(); // sets videoInfo.traktResume = -progress
-saveVideoStateIfReady(); // async DB write sees the pending Trakt resume
+**Pause, exit and watched history**
 
-// On stop
-stopTrakt(); // sets videoInfo.traktResume = -progress
-saveVideoStateIfReady(); // async DB write sees the pending Trakt resume
-if (shouldMarkAsSeen(progress)) {
-    mTraktClient.markAs(videoInfo, ACTION_SEEN);
-}
-```
+Nova records watched status locally even when Trakt is disabled. MediaLib uses the first valid credits start for the played file, falling back to an episode outro or 90% when metadata is unavailable. Natural EOF also qualifies. A credits watch retains the local bookmark and playback continues.
 
-`pauseTrakt()` and `stopTrakt()` must run before `saveVideoStateIfReady()` in normal pause/stop paths. `saveVideoStateIfReady()` writes through an async executor, so `mVideoInfo.traktResume` has to be updated synchronously first; otherwise the DB write can persist the stale resume percentage from playback start or a previous pause.
+When linked, Nova sends resumable progress through the pause endpoint. A playback-earned watch and its pending history upload are recorded in one database transaction. Each upload carries the viewing's original timestamp and account link. After an ambiguous POST, the service checks Trakt history for that title and timestamp before retrying. Manual unmark cancels older pending events. Existing negative resume percentages from older installations retain their legacy interpretation.
 
 ### Progress Calculation
 Resume points are stored as percentages (0-100) and converted to milliseconds:
@@ -152,12 +140,12 @@ int resumePercent = (int)((resumeMs / (double)duration) * 100);
 ### Resume Point Priority
 1. **Most Recent Timestamp Wins** - Video with newer `lastTimePlayed` takes precedence
 2. **Furthest Progress Wins** - If timestamps are identical at Trakt's second precision, higher resume percentage wins
-3. **Completion Override** - 90%+ progress marks as fully watched (resume = -2)
+3. **Completion** - playback at the file’s watched boundary can retain a positive bookmark. EOF and explicit completion can use the end sentinel (-2).
 
 ### Watched Status Priority  
 1. **Trakt Server State** - Server watched status takes precedence if conflict exists
 2. **Timestamp Validation** - Local changes only sync if they occurred after last server sync
-3. **Completion Threshold** - 90% progress auto-marks as watched
+3. **Playback threshold** - use the file’s credits boundary, with 90% as the fallback.
 
 ### Collection Status
 - Simple last-write-wins based on activity timestamps
@@ -189,7 +177,7 @@ FLAG_SYNC_PROGRESS          = 0x200;  // Sync resume points
 
 ### Watched Status Values
 - **0**: Not watched
-- **1**: Watched (synced)
+- **1**: Watched locally. Any pending playback history upload is tracked separately.
 - **2**: Pending unmark operation
 
 ### Collection Status Values  
@@ -518,7 +506,7 @@ The following specifications define the desired behavior for Nova Video Player's
 **Only partially watched videos should appear in the "Recently Played" row across all devices.**
 
 **Current Implementation:**
-- ✅ Videos marked as fully watched (90%+ completion or manually marked) are filtered out
+- ✅ Videos marked as fully watched (credits boundary, percentage fallback or manual mark) are filtered out
 - ✅ Only videos with `ARCHOS_LAST_TIME_PLAYED > 0` appear
 - ✅ Cross-device timestamps sync properly via Trakt (UTC-based, multi-tier skip logic)
 
@@ -555,7 +543,7 @@ ORDER BY ARCHOS_LAST_TIME_PLAYED DESC LIMIT 100
 **Videos marked as watched on any device must disappear from "Recently Played" on all devices.**
 
 **Implementation Requirements:**
-- ✅ 90%+ completion automatically marks as watched
+- ✅ Reaching the credits boundary or the 90% fallback marks the file watched
 - ✅ Manual "mark as watched" syncs via Trakt
 - ✅ Watched videos filtered from "Recently Played" query
 - ✅ Bidirectional watched status sync via separate `syncWatchedStatusToDb()` method

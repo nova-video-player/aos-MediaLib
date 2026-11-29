@@ -45,6 +45,7 @@ import android.widget.Toast;
 
 import com.archos.mediacenter.utils.trakt.Trakt.Status;
 import com.archos.mediacenter.utils.videodb.VideoDbInfo;
+import com.archos.mediacenter.utils.videodb.PlaybackWatched;
 import com.archos.medialib.R;
 import com.archos.environment.NetworkState;
 import com.archos.mediaprovider.video.VideoStore;
@@ -55,7 +56,6 @@ import com.uwetrottmann.trakt5.entities.BaseMovie;
 import com.uwetrottmann.trakt5.entities.BaseSeason;
 import com.uwetrottmann.trakt5.entities.BaseShow;
 import com.uwetrottmann.trakt5.entities.EpisodeIds;
-import com.uwetrottmann.trakt5.entities.GenericProgress;
 import com.uwetrottmann.trakt5.entities.HistoryEntry;
 import com.uwetrottmann.trakt5.entities.LastActivities2;
 import com.uwetrottmann.trakt5.entities.ListEntry;
@@ -113,6 +113,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     private static final String INTENT_ACTION_WATCHING = "archos.mediacenter.utils.trakt.action.WATCHING";
     private static final String INTENT_ACTION_WATCHING_STOP = "archos.mediacenter.utils.trakt.action.WATCHING_STOP";
     private static final String INTENT_ACTION_WATCHING_PAUSE = "archos.mediacenter.utils.trakt.action.WATCHING_PAUSE";
+    private static final String INTENT_ACTION_PLAYBACK_WATCHED = "archos.mediacenter.utils.trakt.action.PLAYBACK_WATCHED";
     private static final String INTENT_ACTION_MARK_AS = "archos.mediacenter.utils.trakt.action.MARK_AS";
     private static final String INTENT_ACTION_WIPE = "archos.mediacenter.utils.trakt.action.WIPE";
     private static final String INTENT_ACTION_WIPE_COLLECTION = "archos.mediacenter.utils.trakt.action.WIPE_COLLECTION";
@@ -228,78 +229,33 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                             }
                             final float finalProgress = progress >= 0 ? progress : -progress;
                             result = mTrakt.postWatching(videoInfo, finalProgress);
-                            if (videoInfo.traktResume < 0 && (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY)) {
-                                videoInfo.traktResume = Math.abs(videoInfo.traktResume);
-                                ContentValues values = new ContentValues();
-                                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, videoInfo.traktResume);
-                                getContentResolver().update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                        values, VideoStore.Video.VideoColumns._ID + " = " + videoInfo.id, null);
-
-                            }
                             if (log.isDebugEnabled()) log.debug("postWatching, result: {}", result.status);
                             if (result.status != Status.ERROR) {
                                 // continue the service even in case of network error
                                 mBusy = true;
                             }
                         }
-                    } else if (action.equals(INTENT_ACTION_WATCHING_STOP)) {
-                        final float progress = intent.getFloatExtra("progress", -1);
-                        if (log.isDebugEnabled()) log.debug("postWatchingStop progress={}", progress);
+                    } else if (action.equals(INTENT_ACTION_WATCHING_STOP) || action.equals(INTENT_ACTION_WATCHING_PAUSE)) {
+                        float progress = intent.getFloatExtra("progress", -1);
                         if (videoInfo == null && videoID >= 0)
                             videoInfo = VideoDbInfo.fromId(getContentResolver(), videoID);
-                        if (videoInfo != null) {
-                            if (Trakt.shouldMarkAsSeen(progress)) {
-                                traktAction = Trakt.ACTION_SEEN;
-                                // get last activity before doing some activity on trakt
-                                result = mTrakt.getLastActivity();
-                                lastActivityFlag = getFlagsFromTraktLastActivity(result);
-                            }
-                            if (result == null || result.status != Trakt.Status.ERROR_NETWORK) {
-
-                                final float finalProgress = progress >= 0 ? progress : -progress;
-                                result = mTrakt.postWatchingStop(videoInfo, finalProgress);
-                                if (videoInfo.traktResume < 0 && (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY)) {
-                                    // videoinf.traktresume can be negative, positive value means sync ok
-                                    videoInfo.traktResume = Math.abs(videoInfo.traktResume);
-                                    ContentValues values = new ContentValues();
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, videoInfo.traktResume);
-                                    getContentResolver().update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            values, VideoStore.Video.VideoColumns._ID + " = " + videoInfo.id, null);
-
-                                }
-                            }
-                            if (log.isDebugEnabled()) log.debug("postWatchingStop, result: {}", result.status);
-                            mBusy = false;
+                        String account = intent.getStringExtra("playback_account");
+                        boolean closeLive = account != null;
+                        if (!closeLive && videoInfo != null) account = videoInfo.resumeAccount;
+                        if (videoInfo != null && progress >= 0 && (account == null
+                                || account.equals(Trakt.playbackAccount(mPreferences)))
+                                && (closeLive || account == null || isCurrentPause(videoInfo))) {
+                            result = mTrakt.postWatchingPause(videoInfo, progress);
+                            if (!closeLive && (result.status == Status.SUCCESS || result.status == Status.SUCCESS_ALREADY))
+                                acknowledgeResume(videoInfo, false);
                         }
-                    } else if (action.equals(INTENT_ACTION_WATCHING_PAUSE)) {
-                        final float progress = intent.getFloatExtra("progress", -1);
-                        if (log.isDebugEnabled()) log.debug("postWatchingPause progress={}", progress);
-                        if (videoInfo == null && videoID >= 0)
-                            videoInfo = VideoDbInfo.fromId(getContentResolver(), videoID);
-                        if (videoInfo != null) {
-                            if (Trakt.shouldMarkAsSeen(progress)) {
-                                traktAction = Trakt.ACTION_SEEN;
-                                // get last activity before doing some activity on trakt
-                                result = mTrakt.getLastActivity();
-                                lastActivityFlag = getFlagsFromTraktLastActivity(result);
-                            }
-                            if (result == null || result.status != Trakt.Status.ERROR_NETWORK) {
-
-                                final float finalProgress = progress >= 0 ? progress : -progress;
-                                result = mTrakt.postWatchingPause(videoInfo, finalProgress);
-                                if (videoInfo.traktResume < 0 && (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY)) {
-                                    //  videoinf.traktresume can be negative, positive value means sync ok
-                                    videoInfo.traktResume = Math.abs(videoInfo.traktResume);
-                                    ContentValues values = new ContentValues();
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, videoInfo.traktResume);
-                                    getContentResolver().update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            values, VideoStore.Video.VideoColumns._ID + " = " + videoInfo.id, null);
-
-                                }
-                            }
-                            if (log.isDebugEnabled()) log.debug("postWatchingPause, result: {}", result.status);
-                            mBusy = false;
-                        }
+                        mBusy = false;
+                    } else if (action.equals(INTENT_ACTION_PLAYBACK_WATCHED)) {
+                        mBusy = false;
+                        Status status = mNetworkState.isConnected() ? uploadPlaybackWatches() : Status.ERROR_NETWORK;
+                        if (status == Status.ERROR_NETWORK) addListener();
+                        result = status == Status.SUCCESS ? Trakt.Result.getSuccess()
+                                : handleSyncStatus(status, FLAG_SYNC_TO_TRAKT_WATCHED, "playback watch");
                     } else if (action.equals(INTENT_ACTION_MARK_AS)) {
                         // get last activity before doing some activity on trakt
                         traktAction = intent.getStringExtra("action");
@@ -518,7 +474,18 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         ContentValues values = new ContentValues(2);
         values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 0);
         values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_LIBRARY, 0);
-        cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, WIPE_SELECTION, null);
+        cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                "((" + WIPE_SELECTION + ") AND watch_session IS NULL AND watch_revision=0) OR Archos_traktSeen=2", null);
+        values.remove(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN);
+        cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                "watch_session IS NOT NULL OR watch_revision>0", null);
+        String account = Trakt.playbackAccount(mPreferences);
+        cr.delete(PlaybackWatched.PENDING, "account IS NOT ?", new String[]{account == null ? "" : account});
+        values.clear();
+        values.putNull(VideoStore.Video.VideoColumns.RESUME_ACCOUNT);
+        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 0);
+        cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                "resume_account IS NOT NULL AND resume_account <> ?", new String[]{account == null ? "" : account});
         return Trakt.Result.getSuccess();
     }
 
@@ -533,14 +500,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     private static ContentValues getValuesMarkAs(String library, boolean mark) {
         ContentValues values;
         if (library.equals(Trakt.LIBRARY_WATCHED)) {
-            values = new ContentValues(2);
-            if (mark) {
-                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1);
-                values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2);
-            } else {
-                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 0);
-                values.put(VideoStore.Video.VideoColumns.BOOKMARK, -1);
-            }
+            values = PlaybackWatched.explicitHistory(mark);
         } else {
             values = new ContentValues(1);
             values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_LIBRARY, mark ? 1 : 0);
@@ -589,174 +549,10 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             if (selection != null && (result.status == Trakt.Status.SUCCESS ||
                     result.status == Trakt.Status.SUCCESS_ALREADY)){
                 cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        getValuesMarkAs(library, mark), selection, null);
+                        getValuesMarkAs(library, mark), selection + " AND " +
+                                getVideoToMarkSelection(library, BaseTags.TV_SHOW, mark), null);
             }
         }
-        return Trakt.Status.SUCCESS;
-    }
-
-    /**
-     * @deprecated This method is replaced by {@link #syncPlaybackStatusHybrid()}
-     * which provides the same functionality with better architecture.
-     * 
-     * DEPRECATED: sync playback status i.e. resume time and last time played (not capturing fully watched videos) both ways (db/trakt)
-     * This method is being replaced by syncPlaybackStatusHybrid() which uses separate 
-     * syncResumePointsToTrakt() and syncWatchedStatusToDb() methods while preserving the original logic.
-     * 
-     * @see #syncPlaybackStatusHybrid()
-     * TODO: Remove this method in future release once hybrid approach is fully tested
-     */
-    @Deprecated
-    @SuppressWarnings({"unused", "unchecked"}) // Kept for emergency fallback during transition period
-    private Trakt.Status syncPlaybackStatusLegacy(){
-        if (log.isDebugEnabled()) log.debug("syncPlaybackStatus start");
-        final ContentResolver cr = getContentResolver();
-        // get all playback status from trakt since last sync
-        Trakt.Result resultTrakt = mTrakt.getPlaybackStatus();
-        java.util.List<PlaybackResponse> videos = null;
-        // MOVIES here is either MOVIE or EPISODE
-        if (resultTrakt.status == Trakt.Status.SUCCESS &&
-                resultTrakt.objType == Trakt.Result.ObjectType.MOVIES) {
-            videos = (java.util.List<PlaybackResponse>) resultTrakt.obj;
-        }
-        if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: processing batch of {}", ((videos !=null) ? videos.size() : "null"));
-        //from db to trakt
-        // get all videos watched on device not yet synced to trakt (traktResume < 0: negative traktResume means set but not yet synced)
-        // filter videos that are scraped and that have been played and not synced yet
-        // SELECT _data, Archos_lastTimePlayed, Archos_traktSeen, Archos_traktLibrary, Archos_traktResume from video WHERE ArchosMediaScraper_id > 0 AND Archos_lastTimePlayed > 0 AND Archos_traktResume < 0
-        Cursor c1= cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, VideoDbInfo.COLUMNS,
-                VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID + " > 0 AND " + VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME + " < 0 AND " + VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED + " > 0",
-                null, null);
-        if (c1 != null) {
-            if (c1.getCount() > 0) {
-                c1.moveToFirst();
-                do {
-                    VideoDbInfo videoInfo = VideoDbInfo.fromCursor(c1, false);
-                    if (videoInfo != null &&
-                            (videoInfo.scraperMovieId != null || videoInfo.scraperEpisodeId != null) &&
-                            videoInfo.traktResume < 0) {
-                        boolean send = true;
-                        GenericProgress gprog = null;
-                        if (videos != null)
-                            // Do not upload if the matching Trakt resume wins the timestamp-first conflict.
-                            for (PlaybackResponse video : videos) { // video is from trakt and videoInfo is from db
-                                if (isSameTraktVideo(video, videoInfo) && remoteResumeWins(video, videoInfo)) {
-                                    // A newer Trakt resume wins; do not overwrite it with local state.
-                                    send = false;
-                                    if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: db->trakt {}{} not sent, Trakt resume wins the timestamp conflict", videoInfo.scraperTitle, videoInfo.isShow ? ", s" + videoInfo.scraperSeasonNr + "e" + videoInfo.scraperEpisodeNr : "");
-                                    gprog = video;
-                                    break;
-                                }
-                            }
-                        if (send) {
-                            if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: db->trakt {}{}", videoInfo.scraperTitle, (videoInfo.isShow ? ", s" + videoInfo.scraperSeasonNr + "e" + videoInfo.scraperEpisodeNr : ""));
-                            ContentValues values = new ContentValues();
-                            Trakt.Result result;
-                            if (Trakt.shouldMarkAsSeen(Math.abs(videoInfo.traktResume))) {
-                                result = mTrakt.markAs(Trakt.ACTION_SEEN, videoInfo);
-                                if (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY) {
-                                    videoInfo.traktSeen = 1;
-                                }
-                            }
-                            else {
-                                result = mTrakt.postWatchingStop(videoInfo, -videoInfo.traktResume);
-                            }
-                            if (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY) {
-                                if (gprog != null)
-                                    gprog.progress = Double.valueOf(Math.abs(videoInfo.traktResume));
-                                videoInfo.traktResume = Math.abs(videoInfo.traktResume);
-                                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, videoInfo.traktResume);
-                                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, videoInfo.traktSeen);
-                                getContentResolver().update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                        values, VideoStore.Video.VideoColumns._ID + " = " + videoInfo.id, null);
-                            }
-                        }
-                    }
-                } while (c1.moveToNext());
-            }
-            c1.close();
-        }
-
-        // save sync time
-        PreferenceManager.getDefaultSharedPreferences(TraktService.this).edit().putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_PROGRESS, System.currentTimeMillis() / 1000L).apply();
-
-        //from trakt to db
-
-        if (videos != null && !videos.isEmpty()) {
-            String whereR;
-            for (PlaybackResponse video : videos){
-                if (video.movie != null) { // it is a movie
-                    if (video.movie.ids == null || video.movie.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM movie where " + VideoStore.Video.VideoColumns.SCRAPER_M_ONLINE_ID + "= " + video.movie.ids.tmdb+")";
-                } else { // it is an episode
-                    if (video.episode == null || video.episode.ids == null || video.episode.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM episode where " + VideoStore.Video.VideoColumns.SCRAPER_E_ONLINE_ID + "= " + video.episode.ids.tmdb+")";
-                }
-                Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, SYNC_PROGRESS_PROJECTION, whereR, null, null);
-                if (c != null) {
-                    if (c.getCount() > 0) {
-                        final int idIdx = c.getColumnIndex(BaseColumns._ID);
-
-                        while (c.moveToNext()) {
-                            int id = c.getInt(idIdx);
-                            VideoDbInfo i = VideoDbInfo.fromId(cr, id);
-                            // i is the video from db and video is the video from trakt
-                            if (i != null && video.progress != null) {
-                                int newResumePercent = (int) Math.round(video.progress);
-                                int newResume = (int) (video.progress/100.0*i.duration);
-                                long lastWatched = 1; // 1st second of 1970 by default
-                                OffsetDateTime lastWatchedOffsetDateTime = video.paused_at;
-                                String lastPlayedDateString = "1";
-                                if (lastWatchedOffsetDateTime != null) {
-                                    lastWatched = lastWatchedOffsetDateTime.toEpochSecond();
-                                    lastPlayedDateString = LocalDateTime.ofEpochSecond(lastWatched, 0, ZoneOffset.UTC).toString();
-                                }
-                                if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: trakt->db {}{} db traktResume={}%, traktSeen={}, resume={}, lastTimePlayed={}; trakt resume={}%, resume {}, lastTimePlayed {}, lastWatched={}",
-                                        i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "", i.traktResume, i.traktSeen, i.resume, i.lastTimePlayed, newResumePercent, newResume, lastWatched, lastPlayedDateString);
-                                boolean toConsider = false;
-                                ContentValues values = new ContentValues();
-                                if (shouldUpdateLastPlayed(video, i, lastWatched, newResumePercent)) {
-                                    if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: trakt->db update Archos last time played by Trakt, which is the latest {}", lastPlayedDateString);
-                                    toConsider = true;
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, lastWatched);
-                                }
-                                if (shouldImportRemoteResume(video, i, newResumePercent)) {
-                                    if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: trakt->db Trakt resume {}% wins the timestamp conflict for {}{}", newResumePercent, i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
-                                    toConsider = true;
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, newResumePercent);
-                                    values.put(VideoStore.Video.VideoColumns.BOOKMARK, newResume);
-                                    if (newResumePercent >= Trakt.SCROBBLE_THRESHOLD) { // we are at end of file
-                                        if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: trakt->db trakt {}{} has been completed on trakt, mark it viewed", i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
-                                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99); // resume%
-                                        values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2); // file end
-                                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); // align watched state immediately
-                                    }
-                                }
-                                if (toConsider) {
-                                    cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            values, VideoStore.Video.VideoColumns._ID+" = '"+i.id+"'", null);
-                                }
-                            }
-                        }
-                    }
-                    c.close();
-                } else {
-                    if (log.isDebugEnabled()) log.debug("syncPlaybackStatus: trakt->db cursor null!");
-                }
-            }
-        }
-        if (log.isDebugEnabled()) log.debug("syncPlaybackStatus complete");
-
-        // save sync time
-        long maxPaused = getMaxPausedAtSeconds(videos);
-        if (maxPaused <= 0) maxPaused = System.currentTimeMillis() / 1000L;
-        PreferenceManager.getDefaultSharedPreferences(TraktService.this)
-                .edit()
-                .putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, maxPaused)
-                .apply();
-
         return Trakt.Status.SUCCESS;
     }
 
@@ -784,12 +580,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         // 2. UPLOAD WITH ORIGINAL CONFLICT CHECKING (DB → Trakt)
         // This preserves the critical "don't overwrite newer progress" logic
         Trakt.Status uploadStatus = syncResumePointsToTrakt(traktProgress);
-        if (uploadStatus == Trakt.Status.ERROR_NETWORK || uploadStatus == Trakt.Status.ERROR_ACCOUNT_LOCKED || uploadStatus == Trakt.Status.ERROR_AUTH) {
-            return uploadStatus;
-        }
-        
-        // Upload watched status (minimal for now since most logic is in resume points)
-        uploadStatus = syncWatchedStatusToTrakt(traktWatched);
         if (uploadStatus == Trakt.Status.ERROR_NETWORK || uploadStatus == Trakt.Status.ERROR_ACCOUNT_LOCKED || uploadStatus == Trakt.Status.ERROR_AUTH) {
             return uploadStatus;
         }
@@ -839,6 +629,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         if (remote == null || remote.progress == null || local == null) return false;
 
         final long remotePlayedAt = remote.paused_at != null ? remote.paused_at.toEpochSecond() : 0;
+        if (local.watchRevision > 0 && remotePlayedAt <= local.watchRevision / 1000L) return false;
         final long localPlayedAt = local.lastTimePlayed;
         if (remotePlayedAt > 0 && localPlayedAt > 0 && remotePlayedAt != localPlayedAt) {
             return remotePlayedAt > localPlayedAt;
@@ -868,16 +659,15 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 local.lastTimePlayed < remotePlayedAt && remoteResumePercent > 0;
     }
 
-    /**
-     * A remote resume may update the bookmark only when it wins the timestamp-first conflict.
-     * Do not reopen watched or completed videos, write unchanged values, or accept a zero
-     * progress placeholder from another client.
-     */
-    private static boolean shouldImportRemoteResume(PlaybackResponse remote, VideoDbInfo local,
-                                                    int remoteResumePercent) {
-        return remoteResumeWins(remote, local) &&
-                Math.abs(local.traktResume) != remoteResumePercent &&
-                local.traktSeen != 1 && local.resume != -2 && remoteResumePercent > 0;
+    static boolean shouldImportRemoteResume(PlaybackResponse remote, VideoDbInfo local,
+                                            int remoteResumePercent, int position) {
+        if (!remoteResumeWins(remote, local) || local.resume == -2 || remoteResumePercent <= 0) return false;
+        if (local.traktSeen != 1) return Math.abs(local.traktResume) != remoteResumePercent;
+        // A watched file can still have a bookmark. A newer rewatch on another device
+        // replaces that bookmark while retaining the local watched flag.
+        return local.creditsStartMs >= 0 && local.resume > 0 && position > 0 && position != local.resume
+                && remote.paused_at != null && remote.paused_at.toEpochSecond() > local.lastTimePlayed
+                && !PlaybackWatched.reached(position, local.duration, local.creditsStartMs, false);
     }
 
     // Upload resume points from DB to Trakt with original conflict checking logic
@@ -920,7 +710,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                             continue;
                         }
                         boolean send = true;
-                        GenericProgress gprog = null;
 
                         // Do not upload if the matching Trakt resume wins the timestamp-first conflict.
                         if (traktVideos != null) {
@@ -929,7 +718,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                     // A newer Trakt resume wins; do not overwrite it with local state.
                                     send = false;
                                     if (log.isDebugEnabled()) log.debug("syncResumePointsToTrakt: db->trakt {}{} not sent, Trakt resume wins the timestamp conflict", videoInfo.scraperTitle, videoInfo.isShow ? ", s" + videoInfo.scraperSeasonNr + "e" + videoInfo.scraperEpisodeNr : "");
-                                    gprog = video;
                                     break;
                                 }
                             }
@@ -937,28 +725,14 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         
                         if (send) {
                             if (log.isDebugEnabled()) log.debug("syncResumePointsToTrakt: db->trakt {}{}", videoInfo.scraperTitle, (videoInfo.isShow ? ", s" + videoInfo.scraperSeasonNr + "e" + videoInfo.scraperEpisodeNr : ""));
-                            ContentValues values = new ContentValues();
-                            Trakt.Result result;
-                            
-                            // PRESERVED ORIGINAL LOGIC: Check if should mark as seen or just update progress
-                            if (Trakt.shouldMarkAsSeen(Math.abs(videoInfo.traktResume))) {
-                                result = mTrakt.markAs(Trakt.ACTION_SEEN, videoInfo);
-                                if (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY) {
-                                    videoInfo.traktSeen = 1;
-                                }
-                            } else {
-                                result = mTrakt.postWatchingStop(videoInfo, -videoInfo.traktResume);
-                            }
-                            
-                            // PRESERVED ORIGINAL LOGIC: Update local DB on successful upload
-                            if (result.status == Trakt.Status.SUCCESS || result.status == Trakt.Status.SUCCESS_ALREADY) {
-                                if (gprog != null)
-                                    gprog.progress = Double.valueOf(Math.abs(videoInfo.traktResume));
-                                videoInfo.traktResume = Math.abs(videoInfo.traktResume);
-                                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, videoInfo.traktResume);
-                                values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, videoInfo.traktSeen);
-                                cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                        values, VideoStore.Video.VideoColumns._ID + " = " + videoInfo.id, null);
+                            boolean legacyWatch = videoInfo.creditsStartMs < 0
+                                    && Trakt.shouldMarkAsSeen(pendingPercent);
+                            if (videoInfo.resumeAccount != null
+                                    && !videoInfo.resumeAccount.equals(Trakt.playbackAccount(mPreferences))) continue;
+                            Trakt.Result result = legacyWatch ? mTrakt.markAs(Trakt.ACTION_SEEN, videoInfo)
+                                    : mTrakt.postWatchingPause(videoInfo, pendingPercent);
+                            if (result.status == Status.SUCCESS || result.status == Status.SUCCESS_ALREADY) {
+                                acknowledgeResume(videoInfo, legacyWatch);
                             } else if (result.status == Trakt.Status.ERROR_NETWORK || result.status == Trakt.Status.ERROR_ACCOUNT_LOCKED) {
                                 c1.close();
                                 return result.status;
@@ -976,16 +750,66 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         return Trakt.Status.SUCCESS;
     }
 
-    // Upload watched status from DB to Trakt (placeholder for future implementation)
-    private Trakt.Status syncWatchedStatusToTrakt(java.util.List<HistoryEntry> traktWatched) {
-        if (log.isDebugEnabled()) log.debug("syncWatchedStatusToTrakt start");
-        // TODO: Implement watched status upload logic if needed
-        // Currently, watched status is primarily uploaded via syncResumePointsToTrakt when progress > scrobble threshold
-        if (log.isDebugEnabled()) log.debug("syncWatchedStatusToTrakt complete");
-        return Trakt.Status.SUCCESS;
+    private Trakt.Status uploadPlaybackWatches() {
+        String account = Trakt.playbackAccount(mPreferences);
+        return uploadPlaybackWatches(getContentResolver(), mTrakt, account);
     }
 
-    // Overloaded method: sync watched status using pre-fetched data (for hybrid approach)
+    static Status uploadPlaybackWatches(ContentResolver resolver, Trakt trakt, String account) {
+        if (account == null) return Status.SUCCESS;
+        try (Cursor c = resolver.query(PlaybackWatched.PENDING,
+                new String[]{"session", "tmdb_id", "episode", "watched_at", "attempted"},
+                "account=?", new String[]{account}, "watched_at")) {
+            while (c != null && c.moveToNext()) {
+                String[] key = {c.getString(0), account};
+                VideoDbInfo item = new VideoDbInfo();
+                item.isScraped = true;
+                item.isShow = c.getInt(2) != 0;
+                item.lastTimePlayed = c.getLong(3);
+                if (item.isShow) item.scraperEpisodeId = c.getString(1);
+                else item.scraperMovieId = c.getString(1);
+                boolean recorded = false;
+                if (c.getInt(4) != 0) {
+                    Trakt.Result history = trakt.findPlaybackWatch(item);
+                    if (history.status != Status.SUCCESS && history.status != Status.SUCCESS_ALREADY)
+                        return history.status;
+                    recorded = history.status == Status.SUCCESS_ALREADY;
+                }
+                if (!recorded) {
+                    ContentValues attempted = new ContentValues();
+                    attempted.put("attempted", 1);
+                    if (resolver.update(PlaybackWatched.PENDING, attempted, "session=? AND account=?", key) == 0)
+                        continue; // A later manual action cancelled this viewing.
+                    Trakt.Result result = trakt.postPlaybackWatch(item);
+                    if (result.status != Status.SUCCESS && result.status != Status.SUCCESS_ALREADY)
+                        return result.status;
+                }
+                resolver.delete(PlaybackWatched.PENDING, "session=? AND account=?", key);
+            }
+        }
+        return Status.SUCCESS;
+    }
+
+    private boolean isCurrentPause(VideoDbInfo sent) {
+        VideoDbInfo current = VideoDbInfo.fromId(getContentResolver(), sent.id);
+        return current != null && current.watchRevision == sent.watchRevision
+                && Objects.equals(current.watchSession, sent.watchSession)
+                && Objects.equals(current.resumeAccount, sent.resumeAccount)
+                && current.traktResume == sent.traktResume;
+    }
+
+    private void acknowledgeResume(VideoDbInfo info, boolean legacyWatch) {
+        if (info.traktResume >= 0) return;
+        ContentValues values = new ContentValues();
+        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, -info.traktResume);
+        if (legacyWatch) values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1);
+        getContentResolver().update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                "_id=? AND Archos_traktResume=? AND watch_revision=? AND Archos_lastTimePlayed=?",
+                new String[]{Long.toString(info.id), Integer.toString(info.traktResume),
+                        Long.toString(info.watchRevision), Long.toString(info.lastTimePlayed)});
+    }
+
+    // Import timestamped history separately from percentage-based resume records.
     private Trakt.Status syncWatchedStatusToDb(java.util.List<HistoryEntry> traktWatched) {
         if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb start (using pre-fetched data)");
         final ContentResolver cr = getContentResolver();
@@ -1022,15 +846,15 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                         i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "", i.traktResume, i.traktSeen, i.resume, i.lastTimePlayed, lastWatched, lastPlayedDateString);
                                 // Conflict resolution: handle multi-device scenarios per specification
                                 ContentValues values = new ContentValues();
+                                if (i.watchRevision > 0 && lastWatched <= i.watchRevision / 1000L) continue;
                                 if (i.lastTimePlayed < lastWatched) {
                                     // Video was completed on another device more recently
                                     // This implements Rule 3: Videos marked as watched on any device must disappear from "Recently Played" on all devices
                                     if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: trakt->db {} completed on another device, updating local state to hide from Recently Played", 
                                               i.scraperTitle + (i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : ""));
                                     values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, lastWatched);
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); 
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99); 
-                                    values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2); // This will hide from "Recently Played"
+                                    values.putAll(PlaybackWatched.explicitHistory(true));
+                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99);
                                 } else {
                                     // Device was played more recently, just mark as seen on Trakt to prevent re-sync
                                     // Keep existing resume and timestamp - don't override newer local data
@@ -1039,7 +863,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                     values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); // Mark as seen to prevent re-sync
                                     // Don't change ARCHOS_LAST_TIME_PLAYED, BOOKMARK, or ARCHOS_TRAKT_RESUME
                                 }
-                                cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, VideoStore.Video.VideoColumns._ID + " = '" + i.id + "'", null);
+                                updateFromRemote(cr, i, values);
                             }
                         }
                     }
@@ -1057,89 +881,9 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         return Trakt.Status.SUCCESS;
     }
 
-    // Original method: sync watched status by fetching data first (kept for backward compatibility)
-    @SuppressWarnings("unchecked")
-    private Trakt.Status syncWatchedStatusToDb(){
-        if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb start");
-        final ContentResolver cr = getContentResolver();
-        // get all playback status from trakt since last sync
-        Trakt.Result resultTrakt = mTrakt.getWatchedStatus();
-        java.util.List<HistoryEntry> videos = null;
-        // MOVIES here is either MOVIE or EPISODE
-        if (resultTrakt.status == Trakt.Status.SUCCESS &&
-                resultTrakt.objType == Trakt.Result.ObjectType.MOVIES) {
-            videos = (java.util.List<HistoryEntry>) resultTrakt.obj;
-        }
-        if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: processing batch of " + ((videos !=null) ? videos.size() : "null"));
-        //from trakt to db
-        if (videos != null && !videos.isEmpty()) {
-            String whereR;
-            for (HistoryEntry video : videos){
-                if (video.movie != null) { // it is a movie
-                    if (video.movie.ids == null || video.movie.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM movie where " + VideoStore.Video.VideoColumns.SCRAPER_M_ONLINE_ID + "= " + video.movie.ids.tmdb+")";
-                } else { // it is an episode
-                    if (video.episode == null || video.episode.ids == null || video.episode.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM episode where " + VideoStore.Video.VideoColumns.SCRAPER_E_ONLINE_ID + "= " + video.episode.ids.tmdb+")";
-                }
-                Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, SYNC_PROGRESS_PROJECTION, whereR, null, null);
-                if (c != null) {
-                    if (c.getCount() > 0) {
-                        final int idIdx = c.getColumnIndex(BaseColumns._ID);
-                        while (c.moveToNext()) {
-                            int id = c.getInt(idIdx);
-                            VideoDbInfo i = VideoDbInfo.fromId(cr, id);
-                            // i is the video from db and video is the video from trakt
-                            if (i != null) {
-                                long lastWatched = 1; // 1st second of 1970 by default
-                                OffsetDateTime lastWatchedOffsetDateTime = video.watched_at;
-                                String lastPlayedDateString = "1";
-                                if (lastWatchedOffsetDateTime != null) {
-                                    lastWatched = lastWatchedOffsetDateTime.toEpochSecond();
-                                    lastPlayedDateString = LocalDateTime.ofEpochSecond(lastWatched, 0, ZoneOffset.UTC).toString();
-                                }
-                                if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: trakt->db {}{} db traktResume= {}%, traktSeen={}, resume={}, lastTimePlayed={}; trakt lastTimePlayed={}, lastWatched={}",
-                                        i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "", i.traktResume, i.traktSeen, i.resume, i.lastTimePlayed, lastWatched, lastPlayedDateString);
-                                // Conflict resolution: handle multi-device scenarios per specification
-                                ContentValues values = new ContentValues();
-                                if (i.lastTimePlayed < lastWatched) {
-                                    // Video was completed on another device more recently
-                                    // This implements Rule 3: Videos marked as watched on any device must disappear from "Recently Played" on all devices
-                                    if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: trakt->db {} completed on another device, updating local state to hide from Recently Played", 
-                                              i.scraperTitle + (i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : ""));
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, lastWatched);
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); 
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99); 
-                                    values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2); // This will hide from "Recently Played"
-                                } else {
-                                    // Device was played more recently, just mark as seen on Trakt to prevent re-sync
-                                    // Keep existing resume and timestamp - don't override newer local data
-                                    if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: trakt->db {} marked as watched on Trakt but played more recently on device, keeping device state", 
-                                              i.scraperTitle + (i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : ""));
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); // Mark as seen to prevent re-sync
-                                    // Don't change ARCHOS_LAST_TIME_PLAYED, BOOKMARK, or ARCHOS_TRAKT_RESUME
-                                }
-                                cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, VideoStore.Video.VideoColumns._ID + " = '" + i.id + "'", null);
-                            }
-                        }
-                    }
-                    c.close();
-                } else {
-                    if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb: trakt->db cursor null!");
-                }
-            }
-        }
-        if (log.isDebugEnabled()) log.debug("syncWatchedStatusToDb complete");
-        
-        // Save sync time to prevent re-downloading same data
-        PreferenceManager.getDefaultSharedPreferences(TraktService.this).edit().putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_WATCHED, System.currentTimeMillis() / 1000L).apply();
-        
-        return Trakt.Status.SUCCESS;
-    }
 
-    // Overloaded method: sync resume points using pre-fetched data (for hybrid approach)
+
+    // Apply remote playback positions using the matching local file's boundary.
     private Trakt.Status syncResumePointsToDb(java.util.List<PlaybackResponse> traktVideos) {
         if (log.isDebugEnabled()) log.debug("syncResumePointsToDb start (using pre-fetched data)");
         final ContentResolver cr = getContentResolver();
@@ -1192,21 +936,21 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                     toConsider = true;
                                     values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, lastWatched);
                                 }
-                                if (shouldImportRemoteResume(video, i, newResumePercent)) {
+                                if (shouldImportRemoteResume(video, i, newResumePercent, newResume)) {
                                     if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db Trakt resume {}% wins the timestamp conflict for {}{}", newResumePercent, i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
                                     toConsider = true;
                                     values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, newResumePercent);
                                     values.put(VideoStore.Video.VideoColumns.BOOKMARK, newResume);
-                                    if (newResumePercent >= Trakt.SCROBBLE_THRESHOLD) { // we are at end of file
-                                        if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db trakt {}{} has been completed on trakt, mark it viewed and hide from Recently Played", i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
-                                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99); // resume%
-                                        values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2); // file end - this hides from Recently Played
+                                    if (PlaybackWatched.reached(newResume, i.duration, i.creditsStartMs, false)) {
+                                        if (i.creditsStartMs < 0) {
+                                            values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2);
+                                            values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99);
+                                        }
                                         values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); // mark as seen to match watched status
                                     }
                                 }
                                 if (toConsider) {
-                                    cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            values, VideoStore.Video.VideoColumns._ID+" = '"+i.id+"'", null);
+                                    updateFromRemote(cr, i, values);
                                 }
                             }
                         }
@@ -1230,95 +974,27 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         return Trakt.Status.SUCCESS;
     }
 
-    // Original method: sync resume points by fetching data first (kept for backward compatibility)
-    @SuppressWarnings("unchecked")
-    private Trakt.Status syncResumePointsToDb(){
-        if (log.isDebugEnabled()) log.debug("syncResumePointsToDb start");
-        final ContentResolver cr = getContentResolver();
-        // get all playback status from trakt since last sync
-        Trakt.Result resultTrakt = mTrakt.getPlaybackStatus();
-        java.util.List<PlaybackResponse> videos = null;
-        // MOVIES here is either MOVIE or EPISODE
-        if (resultTrakt.status == Trakt.Status.SUCCESS &&
-                resultTrakt.objType == Trakt.Result.ObjectType.MOVIES) {
-            videos = (java.util.List<PlaybackResponse>) resultTrakt.obj;
+
+
+    private static void updateFromRemote(ContentResolver resolver, VideoDbInfo original, ContentValues values) {
+        resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                "_id=? AND watch_revision=? AND COALESCE(Archos_lastTimePlayed,0)=? AND COALESCE(bookmark,0)=?",
+                new String[]{Long.toString(original.id), Long.toString(original.watchRevision),
+                        Long.toString(original.lastTimePlayed), Integer.toString(original.resume)});
+    }
+
+    private static void importLibraryMark(ContentResolver cr, String library, String selection) {
+        boolean watched = Trakt.LIBRARY_WATCHED.equals(library);
+        String filter = watched ? " AND COALESCE(Archos_traktSeen, 0) = 0"
+                + " AND (watch_revision = 0 OR bookmark IS NOT -1)" : "";
+        cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, getValuesMarkAs(library, true),
+                selection + filter + (watched ? " AND (credits_start_ms < 0 OR COALESCE(bookmark,0) <= 0)" : ""), null);
+        if (watched) {
+            ContentValues values = new ContentValues();
+            values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1);
+            cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
+                    selection + filter + " AND credits_start_ms >= 0 AND bookmark > 0", null);
         }
-        if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: processing batch of " + ((videos !=null) ? videos.size() : "null"));
-        if (videos != null && !videos.isEmpty()) {
-            String whereR;
-            for (PlaybackResponse video : videos){
-                if (video.movie != null) { // it is a movie
-                    if (video.movie.ids == null || video.movie.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM movie where " + VideoStore.Video.VideoColumns.SCRAPER_M_ONLINE_ID + "= " + video.movie.ids.tmdb+")";
-                } else { // it is an episode
-                    if (video.episode == null || video.episode.ids == null || video.episode.ids.tmdb == null) continue;
-                    whereR = VideoStore.Video.VideoColumns._ID+" IN ("+
-                            "SELECT video_id FROM episode where " + VideoStore.Video.VideoColumns.SCRAPER_E_ONLINE_ID + "= " + video.episode.ids.tmdb+")";
-                }
-                Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, SYNC_PROGRESS_PROJECTION, whereR, null, null);
-                if (c != null) {
-                    if (c.getCount() > 0) {
-                        final int idIdx = c.getColumnIndex(BaseColumns._ID);
-                        while (c.moveToNext()) {
-                            int id = c.getInt(idIdx);
-                            VideoDbInfo i = VideoDbInfo.fromId(cr, id);
-                            // i is the video from db and video is the video from trakt
-                            if (i != null && video.progress != null) {
-                                int newResumePercent = (int) Math.round(video.progress);
-                                int newResume = (int) (video.progress/100.0*i.duration);
-                                long lastWatched = 1; // 1st second of 1970 by default
-                                OffsetDateTime lastWatchedOffsetDateTime = video.paused_at;
-                                String lastPlayedDateString = "1";
-                                if (lastWatchedOffsetDateTime != null) {
-                                    lastWatched = lastWatchedOffsetDateTime.toEpochSecond();
-                                    lastPlayedDateString = LocalDateTime.ofEpochSecond(lastWatched, 0, ZoneOffset.UTC).toString();
-                                }
-                                if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db {}{} db traktResume={}%, traktSeen={}, resume={}, lastTimePlayed={}; trakt resume={}%, resume {}, lastTimePlayed {}, lastWatched={}",
-                                        i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "", i.traktResume, i.traktSeen, i.resume, i.lastTimePlayed, newResumePercent, newResume, lastWatched, lastPlayedDateString);
-                                if (i.duration <= 0 && newResumePercent > 0) {
-                                    // Duration is unknown: we cannot compute a valid local bookmark from the Trakt percentage.
-                                    // Skip entirely to avoid writing BOOKMARK=0 or updating ARCHOS_LAST_TIME_PLAYED, which would
-                                    // cause the item to appear in Recently Played at position 0ms.
-                                    // A later sync after the file is scanned will convert the Trakt percentage correctly.
-                                    log.info("syncResumePointsToDb: trakt->db skipping {}{} because local duration is unknown ({}ms), will retry after file is scanned", i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "", i.duration);
-                                    mSyncSkippedNoDuration++;
-                                    continue;
-                                }
-                                boolean toConsider = false;
-                                ContentValues values = new ContentValues();
-                                if (shouldUpdateLastPlayed(video, i, lastWatched, newResumePercent)) {
-                                    if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db updating timestamp to most recent playback time {}", lastPlayedDateString);
-                                    toConsider = true;
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED, lastWatched);
-                                }
-                                if (shouldImportRemoteResume(video, i, newResumePercent)) {
-                                    if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db Trakt resume {}% wins the timestamp conflict for {}{}", newResumePercent, i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
-                                    toConsider = true;
-                                    values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, newResumePercent);
-                                    values.put(VideoStore.Video.VideoColumns.BOOKMARK, newResume);
-                                    if (newResumePercent >= Trakt.SCROBBLE_THRESHOLD) { // we are at end of file
-                                        if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db trakt {}{} has been completed on trakt, mark it viewed and hide from Recently Played", i.scraperTitle, i.isShow ? "-s" + i.scraperSeasonNr + "e" + i.scraperEpisodeNr : "");
-                                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_RESUME, 99); // resume%
-                                        values.put(VideoStore.Video.VideoColumns.BOOKMARK, -2); // file end - this hides from Recently Played
-                                        values.put(VideoStore.Video.VideoColumns.ARCHOS_TRAKT_SEEN, 1); // mark as seen to match watched status
-                                    }
-                                }
-                                if (toConsider) {
-                                    cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            values, VideoStore.Video.VideoColumns._ID+" = '"+i.id+"'", null);
-                                }
-                            }
-                        }
-                    }
-                    c.close();
-                } else {
-                    if (log.isDebugEnabled()) log.debug("syncResumePointsToDb: trakt->db cursor null!");
-                }
-            }
-        }
-        if (log.isDebugEnabled()) log.debug("syncResumePointsToDb complete");
-        return Trakt.Status.SUCCESS;
     }
 
     @SuppressWarnings("unchecked")
@@ -1347,8 +1023,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 if (inSelection != null) {
                     final String selection = "_id IN ("+
                             "SELECT video_id FROM movie WHERE " + inSelection + ")";
-                    cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            getValuesMarkAs(library, true), selection, null);
+                    importLibraryMark(cr, library, selection);
                 }
             }
         }
@@ -1388,7 +1063,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                     "SELECT video_id FROM episode where season_episode = " + season.number +
                                     " AND " + inSelection +
                                     " AND show_episode IN (SELECT _id FROM show WHERE s_online_id = " + show.show.ids.tmdb +"))";
-                            cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, getValuesMarkAs(library, true), selection, null);
+                            importLibraryMark(cr, library, selection);
                         }
                     }
                 }
@@ -1405,7 +1080,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
                 MOVIE_ONLINE_ID_PROJECTION,
                 getVideoToMarkSelection(library, com.archos.mediascraper.BaseTags.MOVIE, toMark)
-                        + " AND " + VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED + " > ?",
+                        + " AND (Archos_lastTimePlayed > ? OR watch_revision > 0)",
                 new String[]{String.valueOf(Trakt.getLastTimeWatchedSync(mPreferences) + 1)},
                 null);
                 if (c != null) {
@@ -1423,7 +1098,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                     final String mOnlineId = c.getString(mOnlineIdIdx);
                     final long lastTimePlayed = c.getLong(lastPlayedIdx);
                     final int id = c.getInt(idIdx);
-                    if (mOnlineId != null && lastTimePlayed > 0) {
+                    if (mOnlineId != null) {
                         TraktAPI.Movie movie = new TraktAPI.Movie();
                         movie.tmdb_id = mOnlineId;
                         movie.last_played = Trakt.getDateFormat(lastTimePlayed);
@@ -1460,7 +1135,8 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         String selection = inBuilder.get();
                         if (selection != null)
                             cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                    getValuesMarkAs(library, toMark), selection, null);
+                                    getValuesMarkAs(library, toMark), selection + " AND " +
+                                            getVideoToMarkSelection(library, BaseTags.MOVIE, toMark), null);
                     }
                 }
             }
@@ -1476,7 +1152,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
                 SHOW_ONLINE_ID_PROJECTION,
                 getVideoToMarkSelection(library, com.archos.mediascraper.BaseTags.TV_SHOW, toMark)
-                        + " AND " + VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED + " > ?",
+                        + " AND (Archos_lastTimePlayed > ? OR watch_revision > 0)",
                 new String[]{String.valueOf(Trakt.getLastTimeWatchedSync(mPreferences) + 1)},
                 VideoStore.Video.VideoColumns.SCRAPER_S_ONLINE_ID);
         if (c != null) {
@@ -1501,7 +1177,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                     final long lastTimePlayed = c.getLong(lastPlayedIdx);
                     final int id = c.getInt(idIdx);
 
-                    if (sOnlineId != null && eSeasonNr >= 0 && eEpisodeNr >= 0 && lastTimePlayed > 0) {
+                    if (sOnlineId != null && eSeasonNr >= 0 && eEpisodeNr >= 0 && tmdbId != null) {
                         if (sOnlineIdPrev == null || !sOnlineIdPrev.equals(sOnlineId)) {
                             Trakt.Status status = syncFlushEpisodeList(library, param, episodeList, cr, inBuilder != null ? inBuilder.get() : null, toMark);
                             if (status == Trakt.Status.ERROR_NETWORK) {
@@ -1714,6 +1390,10 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             if (log.isDebugEnabled()) log.debug("sync: force pull requested");
             flag |= FLAG_SYNC_TO_DB_WATCHED | FLAG_SYNC_MOVIES | FLAG_SYNC_SHOWS | FLAG_SYNC_PROGRESS;
         }
+
+        Trakt.Status playbackStatus = uploadPlaybackWatches();
+        if (playbackStatus != Status.SUCCESS)
+            return handleSyncStatus(playbackStatus, flag, "uploadPlaybackWatches");
 
         long movieTime = Trakt.getLastTimeMovieWatched(mPreferences);
         long showTime = Trakt.getLastTimeShowWatched(mPreferences);
@@ -2277,6 +1957,12 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             // video playback with home button to save state
             startService(intent, false);
         }
+        public void endLiveWatching(VideoDbInfo videoInfo, float progress, String account) {
+            Intent intent = prepareIntent(INTENT_ACTION_WATCHING_PAUSE, videoInfo, progress, null);
+            intent.putExtra("playback_account", account);
+            startService(intent, false);
+        }
+
         public void watchingPause(VideoDbInfo videoInfo, float progress) {
             if (log.isDebugEnabled()) log.debug("watchingPause: send INTENT_ACTION_WATCHING_PAUSE");
             Intent intent = prepareIntent(INTENT_ACTION_WATCHING_PAUSE, videoInfo, progress, null);
@@ -2321,6 +2007,11 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             Intent intent = prepareIntent(INTENT_ACTION_FORCE_PULL, null, -1, null);
             startService(intent, true);
         }
+    }
+
+    public static void playbackWatched(Context context) {
+        Client client = new Client(context, null, false);
+        client.startService(new Intent(context, TraktService.class).setAction(INTENT_ACTION_PLAYBACK_WATCHED), false);
     }
 
     public static void sync(Context context, int flag) {

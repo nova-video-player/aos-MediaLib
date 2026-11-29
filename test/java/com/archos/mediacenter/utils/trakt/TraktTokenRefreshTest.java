@@ -29,6 +29,8 @@ import androidx.preference.PreferenceManager;
 import androidx.test.core.app.ApplicationProvider;
 
 import com.archos.environment.ArchosUtils;
+import com.archos.mediacenter.utils.videodb.VideoDbInfo;
+import com.uwetrottmann.trakt5.entities.PlaybackResponse;
 import com.uwetrottmann.trakt5.TraktV2Authenticator;
 
 import org.junit.Before;
@@ -92,6 +94,58 @@ public class TraktTokenRefreshTest {
         Response unauthorized = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(401).message("Unauthorized").build();
         return TraktV2Authenticator.handleAuthenticate(unauthorized, client);
+    }
+
+    @Test public void newerRemoteRewatchCanReplaceAPositiveWatchedBookmark() {
+        VideoDbInfo file = new VideoDbInfo();
+        file.duration = 100_000;
+        file.creditsStartMs = 84_000;
+        file.resume = 88_000;
+        file.traktSeen = 1;
+        file.lastTimePlayed = 100;
+        PlaybackResponse remote = new PlaybackResponse();
+        remote.paused_at = org.threeten.bp.OffsetDateTime.parse("1970-01-01T00:01:41Z");
+        remote.progress = 20.0;
+        assertTrue(TraktService.shouldImportRemoteResume(remote, file, 20, 20_000));
+        file.lastTimePlayed = 102;
+        assertFalse(TraktService.shouldImportRemoteResume(remote, file, 20, 20_000));
+        file.lastTimePlayed = 100;
+        remote.progress = 86.0;
+        assertFalse(TraktService.shouldImportRemoteResume(remote, file, 86, 86_000));
+        file.resume = -2;
+        remote.progress = 20.0;
+        assertFalse(TraktService.shouldImportRemoteResume(remote, file, 20, 20_000));
+    }
+
+    @Test
+    public void playbackWatchUsesOneHistoryPostWithOriginalTimestampAndTruePauseProgress() {
+        java.util.List<String> requests = new java.util.ArrayList<>();
+        Trakt.MyTraktV2 client = new Trakt.MyTraktV2("key", "secret", "nova.trakt://auth") {
+            @Override protected void setOkHttpClientDefaults(OkHttpClient.Builder builder) {
+                super.setOkHttpClientDefaults(builder);
+                builder.addInterceptor(chain -> {
+                    Request request = chain.request();
+                    okio.Buffer body = new okio.Buffer();
+                    if (request.body() != null) request.body().writeTo(body);
+                    requests.add(request.url().encodedPath() + " " + body.readUtf8());
+                    return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(201).message("Created").body(ResponseBody.create("{}", MediaType.get("application/json"))).build();
+                });
+            }
+        };
+        client.accessToken("old-access");
+        Trakt transport = new Trakt(app, client);
+        com.archos.mediacenter.utils.videodb.VideoDbInfo info = new com.archos.mediacenter.utils.videodb.VideoDbInfo();
+        info.isScraped = true;
+        info.scraperMovieId = "42";
+        info.lastTimePlayed = 1_700_000_000L;
+        assertEquals(Trakt.Status.SUCCESS, transport.postWatchingPause(info, 92).status);
+        assertEquals(Trakt.Status.SUCCESS, transport.postPlaybackWatch(info).status);
+        assertEquals(2, requests.size());
+        assertTrue(requests.get(0), requests.get(0).startsWith("/scrobble/pause "));
+        assertTrue(requests.get(0), requests.get(0).contains("\"progress\":92"));
+        assertTrue(requests.get(1), requests.get(1).startsWith("/sync/history "));
+        assertTrue(requests.get(1), requests.get(1).contains("2023-11-14T22:13:20"));
     }
 
     private void replaceLogin() {
