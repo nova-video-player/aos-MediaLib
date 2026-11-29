@@ -55,11 +55,10 @@ public class ShowTagsPersistenceTest {
                     MatrixCursor cursor = new MatrixCursor(projection);
                     if (ScraperStore.Show.URI.ALL.equals(uri) && projection.length == 2) {
                         cursor.addRow(new Object[] { 31L, 2252L });
-                    } else if (ScraperStore.Show.URI.ALL.equals(uri) && projection.length == 10) {
-                        cursor.addRow(new Object[] {
-                                31L, null, 0f, null, null, "tt0103514", 2252L, -1L, -1L,
-                                null
-                        });
+                    } else if (ScraperStore.Show.URI.ALL.equals(uri) && cursor.getColumnIndex(ScraperStore.Show.PLOT) >= 0) {
+                        cursor.newRow().add(ScraperStore.Show.ID, 31L)
+                                .add(ScraperStore.Show.ONLINE_ID, 2252L)
+                                .add(ScraperStore.Show.IMDB_ID, "tt0103514");
                     } else if (projection.length == 1) {
                         cursor.addRow(new Object[] { 0 });
                     }
@@ -100,10 +99,9 @@ public class ShowTagsPersistenceTest {
                     String[] projection = invocation.getArgument(1);
                     MatrixCursor cursor = new MatrixCursor(projection);
                     if (insertAttempted.get() && ScraperStore.Show.URI.ALL.equals(uri)
-                            && projection.length == 10) {
-                        cursor.addRow(new Object[] {
-                                77L, null, 0f, null, null, null, 5678L, -1L, -1L, null
-                        });
+                            && cursor.getColumnIndex(ScraperStore.Show.PLOT) >= 0) {
+                        cursor.newRow().add(ScraperStore.Show.ID, 77L)
+                                .add(ScraperStore.Show.ONLINE_ID, 5678L);
                     }
                     return cursor;
                 });
