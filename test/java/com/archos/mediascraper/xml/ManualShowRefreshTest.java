@@ -1,6 +1,7 @@
 package com.archos.mediascraper.xml;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -18,6 +19,7 @@ import com.archos.mediascraper.SearchResult;
 import com.archos.mediascraper.ShowTags;
 import com.archos.mediascraper.ShowUtils;
 import com.archos.mediascraper.themoviedb3.MyTmdb;
+import com.archos.mediascraper.themoviedb3.ShowIdImagesParser;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -43,6 +45,7 @@ public class ManualShowRefreshTest {
 
     private ShowScraper4 scraper;
     private SearchResult result;
+    private boolean failSecondSeason;
 
     @Before
     public void setUp() throws Exception {
@@ -76,6 +79,7 @@ public class ManualShowRefreshTest {
         EpisodeTags still = new EpisodeTags();
         still.setEpisodePicture("/still.jpg", app, false);
         still.getEpisodePicture().getLargeFileF().createNewFile();
+        ShowIdImagesParser.genBackdrop("Example", "/bd1.jpg", "en", app).getLargeFileF().createNewFile();
     }
 
     @Test
@@ -121,19 +125,43 @@ public class ManualShowRefreshTest {
         assertEquals(0, seasonRequests);
     }
 
+    @Test
+    public void failedWholeShowRefreshKeepsNormalSeasonCacheIntact() {
+        Bundle options = new Bundle();
+        options.putBoolean(Scraper.ITEM_REQUEST_ALL_EPISODES, true);
+        options.putBoolean(Scraper.ITEM_REQUEST_REFRESH_SHOW_METADATA, true);
+        assertTrue(scraper.getDetailsInternal(result, options).isOkay());
+
+        revision = 1;
+        failSecondSeason = true;
+        options.putBoolean(Scraper.ITEM_REQUEST_ALL_SEASONS, true);
+        assertFalse(scraper.getDetailsInternal(result, options).isOkay());
+
+        Bundle automatic = new Bundle();
+        automatic.putInt(Scraper.ITEM_REQUEST_ALL_EPISODES, 1);
+        ScrapeDetailResult cached = scraper.getDetailsInternal(result, automatic);
+        assertTrue(cached.isOkay());
+        EpisodeTags tags = (EpisodeTags) cached.tag;
+        assertEquals("Episode 0", tags.getPlot());
+        assertEquals("Stored plot", tags.getShowTags().getPlot());
+        assertEquals(2, showRequests);
+        assertEquals(3, seasonRequests);
+    }
+
     private MyTmdb fixtureClient() {
         return new MyTmdb("test", null) {
             @Override protected void setOkHttpClientDefaults(OkHttpClient.Builder builder) {
                 builder.addInterceptor(chain -> {
                     String path = chain.request().url().encodedPath();
                     String json;
+                    int status = 200;
                     if (path.endsWith("/tv/1838")) {
                         showRequests++;
                         json = "{\"id\":1838,\"name\":\"Example\",\"original_name\":\"Example\","
                                 + "\"overview\":\"Series " + revision + "\",\"vote_average\":5,"
                                 + "\"genres\":[],\"networks\":[],\"external_ids\":{},\"number_of_seasons\":1,"
                                 + "\"seasons\":[{\"season_number\":1,\"poster_path\":\"/season.jpg\"}"
-                                + "],"
+                                + (failSecondSeason ? ",{\"season_number\":2}" : "") + "],"
                                 + "\"images\":{\"posters\":[{\"file_path\":\"/po" + revision + ".jpg\"}],"
                                 + "\"backdrops\":[{\"file_path\":\"/bd" + revision + ".jpg\"}]}}";
                     } else if (path.endsWith("/tv/1838/season/1")) {
@@ -142,11 +170,15 @@ public class ManualShowRefreshTest {
                     } else if (path.endsWith("/tv/1838/season/1/episode/1")) {
                         episodeRequests++;
                         json = episodeJson(1);
+                    } else if (failSecondSeason && path.endsWith("/tv/1838/season/2")) {
+                        seasonRequests++;
+                        status = 503;
+                        json = "{}";
                     } else {
                         throw new AssertionError("Unexpected TMDB request " + path);
                     }
                     return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                            .code(200).message("fixture")
+                            .code(status).message("fixture")
                             .body(ResponseBody.create(json, MediaType.get("application/json"))).build();
                 });
             }

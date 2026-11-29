@@ -509,8 +509,9 @@ public class ShowScraper4 extends BaseScraper2 {
                     }
 
                     // Cache the show metadata (including number_of_seasons) for future scrapes
-                    sShowMetadataCache.put(showKey, new ShowMetadata(showTags, number_of_seasons));
-                    if (log.isDebugEnabled()) log.debug("getDetailsInternal: cached show metadata for show {} with {} seasons", showId, number_of_seasons);
+                    if (!fetchAllSeasons) {
+                        sShowMetadataCache.put(showKey, new ShowMetadata(showTags, number_of_seasons));
+                    }
                 } else {
                     if (log.isDebugEnabled()) log.debug("getDetailsInternal: show metadata cache hit for show {}", showId);
                     // Extract cached data
@@ -577,6 +578,7 @@ public class ShowScraper4 extends BaseScraper2 {
                 // miss every episode of the failed season(s) and overwrite them with blank
                 // placeholder tags on save, i.e. the exact destructive behavior of aos-AVP#1838
                 // this fetch mode exists to fix.
+                Map<String, Map<String, EpisodeTags>> fetchedSeasons = new HashMap<>();
                 boolean allSeasonsOkay = true;
                 for (int seasonNumber : allShowSeasonNumbers) {
                     String perSeasonKey = cleanShowName + "|" + showId + "|" + seasonNumber + "|all|" + resultLanguage;
@@ -586,7 +588,7 @@ public class ShowScraper4 extends BaseScraper2 {
                         singleSeasonMap.put(perSeasonResult.tvSeason.season_number, perSeasonResult.tvSeason);
                         Map<String, EpisodeTags> seasonEpisodeTags = ShowIdEpisodes.getEpisodes(perSeasonKey, showId, perSeasonResult.tvSeason.episodes, singleSeasonMap, showTags, resultLanguage, adultScrape, requestTmdb, mContext);
                         allSeasonsMergedEpisodes.putAll(seasonEpisodeTags);
-                        sEpisodeCache.put(perSeasonKey, seasonEpisodeTags);
+                        fetchedSeasons.put(perSeasonKey, seasonEpisodeTags);
                         if (log.isDebugEnabled()) log.debug("getDetailsInternal: full-show refresh fetched season {} for show {} ({} episodes)", seasonNumber, showId, seasonEpisodeTags.size());
                     } else {
                         allSeasonsOkay = false;
@@ -600,6 +602,11 @@ public class ShowScraper4 extends BaseScraper2 {
                     episodeTag.setSeason(requestedSeason);
                     episodeTag.setEpisode(requestedEpisode);
                     return new ScrapeDetailResult(episodeTag, true, null, ScrapeStatus.ERROR_NETWORK, null);
+                }
+                // A failed whole-show refresh must not publish partial episode or series data
+                // to subsequent automatic scrapes.
+                for (Map.Entry<String, Map<String, EpisodeTags>> entry : fetchedSeasons.entrySet()) {
+                    sEpisodeCache.put(entry.getKey(), entry.getValue());
                 }
             } else if (getAllEpisodes) {
                 //I WILL GET EACH EASON AS NEEDED, I ONLY HAVE SOME SEASONS OF SOME SHOWS
