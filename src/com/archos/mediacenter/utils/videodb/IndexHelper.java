@@ -400,12 +400,17 @@ public class IndexHelper implements LoaderManager.LoaderCallbacks<Cursor>, Loade
     }
 
     public void writeVideoInfo(VideoDbInfo videoInfo, boolean exportDb) {
+        writeVideoInfo(videoInfo, exportDb, null);
+    }
+
+    public void writeVideoInfo(VideoDbInfo videoInfo, boolean exportDb, Runnable afterDbWrite) {
         if (log.isDebugEnabled()) log.debug("writeVideoInfo {}", exportDb);
         if (videoInfo == null) return;
         // Callers share and continue mutating VideoDbInfo on the main thread. Snapshot it before
         // crossing the asynchronous boundary so each queued write represents one coherent state.
         final VideoDbInfo snapshot = new VideoDbInfo(videoInfo);
         VIDEO_INFO_WRITER.execute(() -> {
+            boolean dbUpdated = true;
             try {
                 if (log.isDebugEnabled()) log.debug("position: {} - id: {}", snapshot.resume, snapshot.id);
                 if (snapshot.id != -1) {
@@ -431,15 +436,28 @@ public class IndexHelper implements LoaderManager.LoaderCallbacks<Cursor>, Loade
                         values.put(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE, snapshot.subtitleLanguage);
                     else
                         values.putNull(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE);
-                    if (resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, where, args) == 0) return;
+                    dbUpdated = resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, where, args) > 0;
                 }
+            } catch (Exception e) {
+                log.error("writeVideoInfo failed", e);
+                dbUpdated = false;
+            }
+            if (afterDbWrite != null) {
+                try {
+                    afterDbWrite.run();
+                } catch (Exception e) {
+                    log.error("writeVideoInfo afterDbWrite failed", e);
+                }
+            }
+            if (!dbUpdated) return;
+            try {
                 if (log.isDebugEnabled()) log.debug("mExportDb: {} - isLocal: {} isSlowRemote {}", exportDb, FileUtils.isLocal(snapshot.uri), FileUtils.isSlowRemote(snapshot.uri));
                 if (exportDb && !FileUtils.isLocal(snapshot.uri) && snapshot.duration > 0
                         && UriUtils.isCompatibleWithRemoteDB(snapshot.uri)) {
                     XmlDb.getInstance().writeXmlRemote(snapshot);
                 }
             } catch (Exception e) {
-                log.error("writeVideoInfo failed", e);
+                log.error("writeVideoInfo remote export failed", e);
             }
         });
     }
