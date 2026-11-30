@@ -38,6 +38,29 @@ ensure grammatical leading articles are handled accurately during alphabetical t
 text cannot identify one language unambiguously, Nova stores `und`; rows that predate v59 are
 also backfilled to `und`.
 
+### Manual whole-show refresh
+
+Confirming a whole-show change on TV or phone must start a fresh TMDb lookup,
+even when the user selects the same TMDb ID. The TV button is labeled
+**Change info of all episodes**. Each
+confirmation must fetch the show details, artwork choices, and every season TMDb
+lists, including season 0 when present. Responses from a search preview or an
+earlier scrape cannot satisfy that lookup.
+
+- Update matching episodes in the library and save the series description. Keep
+  the stored description if TMDb supplies no usable overview.
+- Add newly available posters and backdrops to the series artwork picker and
+  preserve the user's current selections. A series that previously had no backdrop
+  must offer its first TMDb backdrop after the refresh.
+- If the season list is missing or empty, or any listed season fails to load,
+  abort before saving and keep partial results out of the automatic scraper cache.
+
+Automatic scraping may reuse cached results. A single-episode refresh fetches
+only the episode or season it needs. **Settings → Rescrape all** may share show
+and season responses across files within one pass. A new pass starts fresh.
+See [issue #1838](https://github.com/nova-video-player/aos-AVP/issues/1838) and
+[ManualShowRefreshTest](../test/java/com/archos/mediascraper/xml/ManualShowRefreshTest.java).
+
 ---
 
 ## 2. Movie vs TV Decision
