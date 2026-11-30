@@ -1112,6 +1112,30 @@ public class ScraperProvider extends ContentProvider {
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (log.isDebugEnabled()) log.debug("openFile {} mode:{}", uri, mode);
         int match = sUriMatcher.match(uri);
+        if (match == EPISODE_ID) {
+            if (!"r".equals(mode)) {
+                throw new FileNotFoundException("Only read mode is supported for " + uri);
+            }
+            SQLiteDatabase db = mDbHolder.get();
+            String file = null;
+            try (Cursor c = db.query(
+                    ScraperTables.EPISODE_TABLE_NAME,
+                    new String[] { ScraperStore.Episode.PICTURE },
+                    "_id=?",
+                    new String[] { FileUtils.getName(uri) },
+                    null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    file = c.getString(0);
+                }
+            }
+            if (file != null && !file.isEmpty()) {
+                File f = new File(file);
+                if (f.exists()) {
+                    return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                }
+            }
+            throw new FileNotFoundException("Database does not contain episode picture for " + uri);
+        }
         boolean thumb = uri.getQueryParameter("thumb") != null;
         String table = null;
         String[] cols = new String[2];
