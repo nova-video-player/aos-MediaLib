@@ -14,8 +14,8 @@
 
 package com.archos.mediacenter.filecoreextension;
 
-import static org.apache.hc.core5.net.InetAddressUtils.isIPv4Address;
-import static org.apache.hc.core5.net.InetAddressUtils.isIPv6Address;
+import com.archos.filecorelibrary.NetworkHost;
+
 
 import android.net.Uri;
 
@@ -94,10 +94,9 @@ public class UriUtils {
         return matcher.matches();
     }
 
-    @SuppressWarnings("deprecation") // InetAddressUtils: legacy IP address format validation
+    // IPv4, IPv6 (bare or bracketed, as returned by java.net.URI), FQDN, LAN and NetBIOS names
     public static boolean isValidHost(String hostname) {
-        if (hostname == null) return false;
-        return isValidFqdn(hostname) || isIPv4Address(hostname) || isIPv6Address(hostname) || isValidSmbServer(hostname);
+        return NetworkHost.isValid(hostname);
     }
 
     public static boolean isValidPath(String pathname) {

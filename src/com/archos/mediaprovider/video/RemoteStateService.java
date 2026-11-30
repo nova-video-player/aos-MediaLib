@@ -15,6 +15,8 @@
 
 package com.archos.mediaprovider.video;
 
+import com.archos.filecorelibrary.NetworkHost;
+
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -324,15 +326,48 @@ public class RemoteStateService extends Service implements UpnpServiceManager.Li
         cr.notifyChange(NOTIFY_URI, null);
     }
 
+    /**
+     * LIKE patterns matching the server row of {@code uri}. The scanner stores servers as
+     * scheme://host[:port] without a trailing slash and with the port as written in the shortcut,
+     * so the endpoint itself (by equality) and anything below it (escaped LIKE) are matched, with the default port written
+     * or omitted. Null if the URI has no host.
+     */
+    static String[] serverRowSelectionArgs(Uri uri) {
+        String scheme = uri.getScheme();
+        String host = NetworkHost.uriHost(uri);
+        if (scheme == null || host == null || host.isEmpty()) return null;
+        int port = NetworkHost.port(uri);
+        int defaultPort = NetworkHost.defaultPort(scheme);
+        String base = scheme + "://" + host;
+        java.util.List<String> endpoints = new java.util.ArrayList<>();
+        if (port != -1) endpoints.add(base + ":" + port);
+        if (port == -1 || port == defaultPort) endpoints.add(base);
+        if (port == -1 && defaultPort != -1) endpoints.add(base + ":" + defaultPort);
+        String[] args = new String[endpoints.size() * 2];
+        for (int i = 0; i < endpoints.size(); i++) {
+            args[2 * i] = endpoints.get(i);
+            // '_' and '%' in a discovered server name are literal, not wildcards
+            args[2 * i + 1] = endpoints.get(i).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%";
+        }
+        return args;
+    }
+
+    // Pairs of (endpoint, escaped descendant pattern) from serverRowSelectionArgs()
+    static String serverRowSelection(String[] selectionArgs) {
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < selectionArgs.length; i += 2) {
+            if (i > 0) sb.append(" OR ");
+            sb.append(MediaColumns.DATA).append(" = ? COLLATE NOCASE OR ")
+                    .append(MediaColumns.DATA).append(" LIKE ? ESCAPE '\\'");
+        }
+        return sb.append(')').toString();
+    }
+
     public static boolean isNetworkShortcutAvailable(Uri uri, Context context) {
         // server state should be tracked by RemoteStateService correctly and continuously
-        String server = uri.getHost();
-        String scheme = uri.getScheme();
-        int port = uri.getPort();
-        String SELECTION;
-        if (port != -1) SELECTION = "_data LIKE '" + scheme + "://" + server + ":" + port + "/%'";
-        else SELECTION = "_data LIKE '" + scheme + "://" + server + "/%'";
-        Cursor c = context.getContentResolver().query(VideoStore.SmbServer.getContentUri(), new String[]{"_id", "_data", "active"}, SELECTION, null, null);
+        String[] selectionArgs = serverRowSelectionArgs(uri);
+        if (selectionArgs == null) return false;
+        Cursor c = context.getContentResolver().query(VideoStore.SmbServer.getContentUri(), new String[]{"_id", "_data", "active"}, serverRowSelection(selectionArgs), selectionArgs, null);
         boolean active = false;
         if (c != null)
             while (c.moveToNext() && !active && isForeground)

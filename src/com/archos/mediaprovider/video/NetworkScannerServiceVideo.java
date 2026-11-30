@@ -14,6 +14,8 @@
 
 package com.archos.mediaprovider.video;
 
+import com.archos.filecorelibrary.NetworkHost;
+
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -514,24 +516,20 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         return false;
     }
 
-    private static boolean sameNetworkEndpoint(Uri first, Uri second) {
+    static boolean sameNetworkEndpoint(Uri first, Uri second) {
         if (first == null || second == null || first.getScheme() == null
-                || second.getScheme() == null || first.getHost() == null
-                || second.getHost() == null) return false;
+                || second.getScheme() == null) return false;
+        // Parsed authority: Uri.getHost() truncates IPv6 literals on API 23
+        String firstHost = NetworkHost.host(first);
+        String secondHost = NetworkHost.host(second);
+        if (firstHost == null || secondHost == null) return false;
         return first.getScheme().equalsIgnoreCase(second.getScheme())
-                && first.getHost().equalsIgnoreCase(second.getHost())
+                && NetworkHost.sameHost(firstHost, secondHost)
                 && effectivePort(first) == effectivePort(second);
     }
 
     private static int effectivePort(Uri uri) {
-        if (uri.getPort() != -1) return uri.getPort();
-        String scheme = uri.getScheme();
-        if ("smb".equalsIgnoreCase(scheme)) return 445;
-        if ("ftp".equalsIgnoreCase(scheme)) return 21;
-        if ("sftp".equalsIgnoreCase(scheme)) return 22;
-        if ("http".equalsIgnoreCase(scheme)) return 80;
-        if ("https".equalsIgnoreCase(scheme)) return 443;
-        return -1;
+        return NetworkHost.effectivePort(uri.getScheme(), NetworkHost.port(uri));
     }
 
     private static RemovalSelection buildRemovalSelection(Uri removedRoot, List<Uri> remainingRoots) {
@@ -1477,7 +1475,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
             }
             else*/
-                return uri.getScheme()+"://"+uri.getHost()+(uri.getPort()!=-1?":"+uri.getPort():"");
+                return uri.getScheme()+"://"+NetworkHost.uriHost(uri)+(NetworkHost.port(uri)!=-1?":"+NetworkHost.port(uri):"");
 
         }
         // this should not happen but we need to return some identifier

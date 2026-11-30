@@ -14,6 +14,8 @@
 
 package com.archos.mediaprovider.video;
 
+import com.archos.filecorelibrary.NetworkHost;
+
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
@@ -234,26 +236,18 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
         if (!FileUtils.isNetworkShare(uri)) {
             return false;
         }
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        if (host == null || host.isEmpty()) {
+        String[] selectionArgs = RemoteStateService.serverRowSelectionArgs(uri);
+        if (selectionArgs == null) {
             return false;
         }
-        int port = uri.getPort();
-        StringBuilder whereBuilder = new StringBuilder();
-        whereBuilder.append(MediaColumns.DATA).append(" LIKE '").append(scheme).append("://").append(host);
-        if (port != -1) {
-            whereBuilder.append(":").append(port);
-        }
-        whereBuilder.append("/%'");
-        String selection = whereBuilder.toString();
+        String selection = RemoteStateService.serverRowSelection(selectionArgs);
 
         ContentResolver cr = context.getContentResolver();
         Cursor c = null;
         boolean hasRow = false;
         boolean active = false;
         try {
-            c = cr.query(VideoStore.SmbServer.getContentUri(), new String[]{"_id", VideoStore.SmbServer.SmbServerColumns.ACTIVE}, selection, null, null);
+            c = cr.query(VideoStore.SmbServer.getContentUri(), new String[]{"_id", VideoStore.SmbServer.SmbServerColumns.ACTIVE}, selection, selectionArgs, null);
             if (c != null) {
                 while (c.moveToNext()) {
                     hasRow = true;
