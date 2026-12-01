@@ -74,12 +74,13 @@ public class FileVisitor {
             if (file.isDirectory()) {
                 if (listener.onDirectory(file) && recursionLimit > 0) {
                     try {
-                        List<MetaFile2> files  = file.getRawListerInstance().getFileList();
-                        if (files != null) {
-                            if (listener.onFilesList(files))
-                                for (MetaFile2 subFile : files) {
-                                    recurse(subFile, listener, recursionLimit - 1);
-                                }
+                        List<MetaFile2> files = file.getRawListerInstance().getFileList();
+                        if (files == null) {
+                            listener.onListingError(file, new IOException("No directory listing returned"));
+                        } else if (listener.onFilesList(files)) {
+                            for (MetaFile2 subFile : files) {
+                                recurse(subFile, listener, recursionLimit - 1);
+                            }
                         }
                     } catch (IOException e) {
                         if (log.isTraceEnabled()) log.error("recurse: IOException for {}", file.getName(), e);

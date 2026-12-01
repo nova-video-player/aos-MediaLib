@@ -15,12 +15,23 @@
 package com.archos.mediaprovider.video;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 
+import com.archos.environment.ArchosUtils;
+import com.archos.filecorelibrary.MetaFile2;
+import com.archos.filecorelibrary.RawLister;
+import com.archos.mediacenter.filecoreextension.upnp2.MetaFileFactoryWithUpnp;
 import com.archos.mediaprovider.ArchosMediaIntent;
 import com.archos.mediascraper.AutoScrapeService;
 
@@ -28,10 +39,15 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.MockedStatic;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
+import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
 
 @RunWith(RobolectricTestRunner.class)
@@ -81,6 +97,65 @@ public class NetworkScannerServiceVideoTest {
         }
 
         assertEquals(0, AutoScrapeService.getNetworkScanCount());
+    }
+
+    @Test
+    public void missingFolderHandleCompletesAsUnresolved() {
+        Uri uri = Uri.parse("smb://router/share/Movies/");
+        MetaFile2 missing = mock(MetaFile2.class);
+        when(missing.getUri()).thenReturn(uri);
+        try (MockedStatic<MetaFileFactoryWithUpnp> factory = mockStatic(MetaFileFactoryWithUpnp.class)) {
+            factory.when(() -> MetaFileFactoryWithUpnp.getMetaFileForUrl(uri)).thenReturn(missing);
+            NetworkScannerServiceVideo.ScanResult result = new NetworkScannerServiceVideo().performScan(uri);
+            assertFalse(result.resolved);
+            assertFalse(result.hadDbError);
+        }
+    }
+
+    @Test
+    public void nullListingPreservesIndexedSubtreeUntilSuccessfulEmptyListing() throws Exception {
+        Uri rootUri = Uri.parse("smb://router/share/");
+        MetaFile2 root = mockDirectory(rootUri);
+        MetaFile2 movies = mockDirectory(Uri.withAppendedPath(rootUri, "Movies"));
+        when(root.getRawListerInstance().getFileList()).thenReturn(Collections.singletonList(movies));
+        when(movies.getRawListerInstance().getFileList()).thenReturn(null).thenReturn(Collections.emptyList());
+
+        ArchosUtils.setGlobalContext(RuntimeEnvironment.getApplication());
+        Robolectric.setupContentProvider(VideoProvider.class, VideoStore.AUTHORITY);
+        ServiceController<NetworkScannerServiceVideo> controller = Robolectric.buildService(NetworkScannerServiceVideo.class).create();
+        try (MockedStatic<MetaFileFactoryWithUpnp> factory = mockStatic(MetaFileFactoryWithUpnp.class)) {
+            factory.when(() -> MetaFileFactoryWithUpnp.getMetaFileForUrl(rootUri)).thenReturn(root);
+            ContentResolver resolver = controller.get().getContentResolver();
+            ContentValues row = new ContentValues();
+            row.put("_data", "smb://router/share/Movies/film.mkv");
+            Uri original = resolver.insert(VideoStoreInternal.FILES_SCANNED, row);
+            row.put("_data", "smb://router/share/removed.mkv");
+            resolver.insert(VideoStoreInternal.FILES_SCANNED, row);
+
+            controller.get().performScan(rootUri);
+            try (Cursor rows = resolver.query(VideoStoreInternal.FILES_SCANNED, new String[]{"_id"}, null, null, null)) {
+                assertEquals(1, rows.getCount());
+                rows.moveToFirst();
+                assertEquals(android.content.ContentUris.parseId(original), rows.getLong(0));
+            }
+            controller.get().performScan(rootUri);
+            try (Cursor rows = resolver.query(VideoStoreInternal.FILES_SCANNED, new String[]{"_id"}, null, null, null)) {
+                assertEquals(0, rows.getCount());
+            }
+        } finally {
+            controller.destroy();
+            ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    private static MetaFile2 mockDirectory(Uri uri) {
+        MetaFile2 dir = mock(MetaFile2.class);
+        RawLister lister = mock(RawLister.class);
+        when(dir.getUri()).thenReturn(uri);
+        when(dir.getName()).thenReturn(uri.getLastPathSegment());
+        when(dir.isDirectory()).thenReturn(true);
+        when(dir.getRawListerInstance()).thenReturn(lister);
+        return dir;
     }
 
     @Test

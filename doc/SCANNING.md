@@ -196,6 +196,19 @@ no DB error.
 | Unchecked non-SQLite exception | Slot released by `finally`, then exception propagates | The thread failure remains observable. It is not classified as a DB error, so another successful member can still make the batch eligible for autoscrape. |
 | Process death | In-memory batch state, id sequence, and delayed callbacks are lost | There is no persisted batch recovery. A later periodic, forced, or manual scan performs recovery. |
 
+A network target whose handle identifies neither a directory nor a file counts as
+unresolved and skips reconciliation. During traversal, a null directory listing
+uses the listing-error path and preserves indexed rows under that directory.
+A successful empty listing, or a successful parent listing that omits a child,
+still allows cleanup of missing files even while a router disk is remounting.
+
+If an indexed root has been permanently deleted, repeated scans of that
+unresolved root retain its rows. Each such scan from `NetworkAutoRefresh`
+records `AUTO_RESCAN_ERROR = -1`; standalone scans record an error only when
+configured to do so. To discard the retained library entries, remove the root
+from **Indexed folders**. This deletes database rows by stored URI without
+accessing the disk and preserves paths covered by remaining indexed roots.
+
 `AUTO_RESCAN_ERROR` is diagnostic state read by `NetworkAutoRefresh.getLastError()`.
 Setting it does **not** enqueue an immediate retry. `-1` means a folder could not be
 fully scanned; `-2` means no local network was available. Recovery depends on a later
@@ -295,8 +308,12 @@ rows and changes visibility instead:
 4. For a mounted volume, a row missing from MediaStore is checked with
    `File.exists()` before it is hidden. This protects against MediaStore indexing
    delay immediately after mount.
-5. The `hide_volume_cmd` cleanup policy may delete rows that have remained hidden
-   for more than one month when cleanup for that volume runs.
+5. During full and incremental local imports, `purgeExpiredHiddenFiles()` checks
+   `files_import` for rows whose `volume_hidden` timestamp is more than 30 days
+   old and deletes them in batches. The check can cover multiple absent volumes.
+   The v57 `hide_volume_cmd` trigger only timestamps newly hidden rows, so hiding
+   the same volume again preserves the original start of the retention period.
+   Network scans use `files_scanned` and have no corresponding expiry check.
 
 The retention window is intentional. It preserves scraper and playback state across
 normal unplug/replug cycles and provides the old row needed to reconcile a file that

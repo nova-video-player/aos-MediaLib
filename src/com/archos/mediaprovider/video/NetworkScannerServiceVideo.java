@@ -696,7 +696,9 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         } catch (Exception e) {
             log.error("doScan: caught Exception failed to get MetaFile for {}", what, e);
         }
-        if (f != null) {
+        // A missing SMB folder can resolve to a handle with neither file type set.
+        boolean targetResolved = f != null && (f.isDirectory() || f.isFile());
+        if (targetResolved) {
             mCurrentRootUri = f.getUri().toString();
             if (log.isDebugEnabled()) log.debug("doScan path resolved to:{}", f.getUri().toString());
             ContentResolver cr = getContentResolver();
@@ -855,12 +857,15 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                     lock.release();
                 }
             }
-        } else if(mRecordOnFailPreference!=null){
-            PreferenceManager.getDefaultSharedPreferences(this).edit().putInt(mRecordOnFailPreference, -1).commit();//unable to reach server
+        } else {
+            log.warn("doScan: skipping unavailable scan target {}", what);
+            if (mRecordOnFailPreference != null) {
+                PreferenceManager.getDefaultSharedPreferences(this).edit().putInt(mRecordOnFailPreference, -1).commit();
+            }
         }
 
         // resolved successfully when the target was reachable and no database error occurred
-        return new ScanResult((f != null) && !scanHadDbError, scanHadDbError);
+        return new ScanResult(targetResolved && !scanHadDbError, scanHadDbError);
     }
 
     public static String[] formatNotificationBody(String rootUriStr, String currentPathStr) {
