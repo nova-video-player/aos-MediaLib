@@ -1032,6 +1032,10 @@ public class Trakt {
                         } else {
                             throw new AuthentificationError();
                         }
+                    } else if (res.code() == 422) {
+                        // Retrying the same payload cannot fix a validation error.
+                        mLastExecException = new retrofit2.HttpException(res);
+                        return null;
                     } else if (res.code() == 404) {
                         log.error("exec request error: resource not found (404)");
                         return null; // Handle 404 error specifically
@@ -1051,8 +1055,11 @@ public class Trakt {
             return null;
         } catch(Exception e) {
             mLastExecException = e;
-            try { Thread.sleep(WAIT_BEFORE_NEXT_TRIAL); } catch (Exception a) {}
-            if(remaining == 0) {
+            if (remaining == 0) return null;
+            try {
+                Thread.sleep(WAIT_BEFORE_NEXT_TRIAL);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
                 return null;
             }
             return exec(call.clone(), remaining-1);

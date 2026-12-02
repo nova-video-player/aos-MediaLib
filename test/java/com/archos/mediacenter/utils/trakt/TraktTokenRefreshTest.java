@@ -96,6 +96,16 @@ public class TraktTokenRefreshTest {
         return TraktV2Authenticator.handleAuthenticate(unauthorized, client);
     }
 
+    @Test public void validationErrorDoesNotRetryTheRejectedPayload() throws IOException {
+        Trakt.MyTraktV2 client = client(200, () -> {});
+        retrofit2.Call<String> call = org.mockito.Mockito.mock(retrofit2.Call.class);
+        org.mockito.Mockito.when(call.execute()).thenReturn(retrofit2.Response.error(422,
+                ResponseBody.create("{}", MediaType.get("application/json"))));
+        assertNull(new Trakt(app, client).exec(call));
+        org.mockito.Mockito.verify(call).execute();
+        org.mockito.Mockito.verify(call, org.mockito.Mockito.never()).clone();
+    }
+
     @Test public void newerRemoteRewatchCanReplaceAPositiveWatchedBookmark() {
         VideoDbInfo file = new VideoDbInfo();
         file.duration = 100_000;

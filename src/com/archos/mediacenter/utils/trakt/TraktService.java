@@ -86,14 +86,17 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     private SharedPreferences mPreferences;
 
-    private boolean mNetworkStateListenerAdded = false;
+    private volatile boolean mNetworkStateListenerAdded = false;
     private boolean mWaitBeforeSync = false;
     private static long mLastTimeSync = -1;
 
     private Trakt mTrakt = null;
     private boolean mBusy = false;
     private final IBinder mBinder = new TraktBinder();
-    private HandlerThread mBackgroundHandlerThread;
+    // Owned on the main thread. A replacement service queues behind any finishing sync.
+    private static HandlerThread sWorker;
+    private static TraktHandler sWorkerOwner;
+    private volatile boolean mDestroyed;
     private TraktHandler mBackgroundHandler;
     private Handler mUiHandler;
     private Toast mToast = null;
@@ -105,7 +108,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     private static final int MSG_RESULT = 0;
     private static final int MSG_INTENT = 1;
     private static final int MSG_NETWORK_ON = 2;
-    private static final int MSG_HANDLER_LIST[] = { MSG_INTENT, MSG_NETWORK_ON };
 
     private static final long NETWORK_NETWORK_ON_DELAY = 600000; // in ms: 10min
     private static final long NOTIFY_DELAY = 5000; // in ms: 5sec
@@ -169,7 +171,12 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     /** Cumulative number of live scrobble attempts skipped because the video lacked Trakt-compatible metadata. Reset on sign-out. */
     public static final String PREFERENCE_TRAKT_SKIPPED_NO_METADATA = "trakt_skipped_no_metadata";
 
+    // Clients can check the foreground state even between service instances.
     private static volatile boolean isForeground = true;
+    private static final DefaultLifecycleObserver foregroundObserver = new DefaultLifecycleObserver() {
+        @Override public void onStart(LifecycleOwner owner) { isForeground = true; }
+        @Override public void onStop(LifecycleOwner owner) { isForeground = false; }
+    };
 
     private NetworkState networkState = null;
     private PropertyChangeListener propertyChangeListener = null;
@@ -186,18 +193,14 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             mContext = context;
         }
 
-        public boolean hasOtherMessagesPending(int what) {
-            for (int i : MSG_HANDLER_LIST) {
-                if (i != what && hasMessages(what))
-                    return true;
-            }
-            return false;
-        }
+        private int lastHandledStartId;
 
         @Override
         public void handleMessage(Message msg) {
+            if (mDestroyed) return;
             if (log.isDebugEnabled()) log.debug("handleMessage msg={}", msg.toString());
             if (msg.what == MSG_INTENT) {
+                lastHandledStartId = msg.arg1;
                 Intent intent = (Intent) msg.obj;
                 String action = intent.getAction();
 
@@ -355,9 +358,10 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 }
             }
              */
-            if (mTrakt == null ||
-                    (!mBusy && !mNetworkStateListenerAdded && !mWaitBeforeSync && !hasOtherMessagesPending(msg.what)))
-                stopSelf();
+            if (!mDestroyed && (mTrakt == null || (!mBusy && !mNetworkStateListenerAdded && !mWaitBeforeSync))
+                    && !hasMessages(MSG_INTENT) && !hasMessages(MSG_NETWORK_ON)) {
+                stopSelfResult(lastHandledStartId);
+            }
         }
     }
 
@@ -1748,6 +1752,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             mUiHandler.post(new Runnable() {
                 @Override
                 public void run() {
+                    if (mDestroyed) return;
                     if (mToast != null) {
                         mToast.cancel();
                         mToast = null;
@@ -1774,15 +1779,18 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     @Override
     public void onCreate() {
-        // Register as a lifecycle observer
-        ProcessLifecycleOwner.get().getLifecycle().addObserver(this);
+        super.onCreate();
         mNetworkState = NetworkState.instance(this);
-        mBackgroundHandlerThread  = new HandlerThread(TAG);
-        mBackgroundHandlerThread.start();
-        mBackgroundHandler = new TraktHandler(mBackgroundHandlerThread.getLooper(), this);
+        if (sWorker == null) {
+            sWorker = new HandlerThread(TAG);
+            sWorker.start();
+        }
+        mBackgroundHandler = new TraktHandler(sWorker.getLooper(), this);
+        sWorkerOwner = mBackgroundHandler;
         mUiHandler = new Handler(Looper.getMainLooper());
         mPreferences = PreferenceManager.getDefaultSharedPreferences(this);
-        super.onCreate();
+        ProcessLifecycleOwner.get().getLifecycle().addObserver(foregroundObserver);
+        ProcessLifecycleOwner.get().getLifecycle().addObserver(this);
     }
 
     @Override
@@ -1793,32 +1801,21 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     @Override
     public void onDestroy() {
         if (log.isDebugEnabled()) log.debug("onDestroy");
-        cleanup();
-        super.onDestroy();
-    }
-
-    private void cleanup() {
+        mDestroyed = true;
+        ProcessLifecycleOwner.get().getLifecycle().removeObserver(this);
         removeListener();
-        if (mBackgroundHandler != null) {
-            mBackgroundHandler.removeCallbacksAndMessages(null);
-        }
-        if (mBackgroundHandlerThread != null) {
-            if (mBackgroundHandlerThread.quit()) {
-                try {
-                    mBackgroundHandlerThread.join();
-                } catch (InterruptedException e) {
-                    log.error("InterruptedException while joining mBackgroundHandlerThread", e);
-                }
+        mUiHandler.removeCallbacksAndMessages(null);
+        if (mToast != null) mToast.cancel();
+        mBackgroundHandler.removeCallbacksAndMessages(null);
+        // Keep the current sync's state alive until it returns, without blocking input.
+        mBackgroundHandler.post(() -> mUiHandler.post(() -> {
+            if (sWorkerOwner == mBackgroundHandler) {
+                sWorker.quit();
+                sWorker = null;
+                sWorkerOwner = null;
             }
-        }
-        if (mUiHandler != null) {
-            mUiHandler.removeCallbacksAndMessages(null); // Clear any pending messages
-        }
-        if (mToast != null) {
-            mToast.cancel();
-        }
-        mNetworkState = null;
-        mTrakt = null;
+        }));
+        super.onDestroy();
     }
 
     @Override
@@ -1833,9 +1830,8 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             propertyChangeListener = new PropertyChangeListener() {
                 @Override
                 public void propertyChange(PropertyChangeEvent evt) {
-                    if (evt.getOldValue() != evt.getNewValue()) {
+                    if (!mDestroyed && evt.getOldValue() != evt.getNewValue()) {
                         if (log.isDebugEnabled()) log.debug("NetworkState for {} changed:{} -> {}", evt.getPropertyName(), evt.getOldValue(), evt.getNewValue());
-                        if (mNetworkState == null) mNetworkState = NetworkState.instance(getApplicationContext());
                         if (mNetworkState.isConnected()) { // network state has changed and we are connected now
                             // anti flood mechanism
                             if (mLastTimeSync != -1 || System.currentTimeMillis() - mLastTimeSync > NETWORK_NETWORK_ON_DELAY) {
@@ -1853,7 +1849,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             };
         String action = intent != null ? intent.getAction() : null;
         if (mBackgroundHandler != null && action != null)
-            mBackgroundHandler.sendMessage(mBackgroundHandler.obtainMessage(MSG_INTENT, intent));
+            mBackgroundHandler.sendMessage(mBackgroundHandler.obtainMessage(MSG_INTENT, startId, 0, intent));
         return START_STICKY;
     }
 
@@ -2045,7 +2041,8 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             new Client(context, null, false).sync(FLAG_SYNC_TO_DB_WATCHED|FLAG_SYNC_MOVIES|FLAG_SYNC_SHOWS|FLAG_SYNC_PROGRESS);
     }
 
-    private void addListener() {
+    private synchronized void addListener() {
+        if (mDestroyed) return;
         if (networkState == null) networkState = NetworkState.instance(getApplicationContext());
         if (!mNetworkStateListenerAdded && propertyChangeListener != null) {
             if (log.isDebugEnabled()) log.debug("addNetworkListener: networkState.addPropertyChangeListener");
@@ -2054,7 +2051,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         }
     }
 
-    private void removeListener() {
+    private synchronized void removeListener() {
         if (networkState == null) networkState = NetworkState.instance(getApplicationContext());
         if (mNetworkStateListenerAdded && propertyChangeListener != null) {
             if (log.isDebugEnabled()) log.debug("removeListener: networkState.removePropertyChangeListener");
@@ -2067,8 +2064,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     public void onStop(LifecycleOwner owner) {
         // App in background
         if (log.isDebugEnabled()) log.debug("onStop: LifecycleOwner App in background");
-        isForeground = false;
-        cleanup();
         stopSelf();
     }
 
@@ -2076,9 +2071,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     public void onStart(LifecycleOwner owner) {
         // App in foreground
         if (log.isDebugEnabled()) log.debug("onStart: LifecycleOwner App in foreground");
-        isForeground = true;
-        if (NetworkState.isNetworkConnected(getApplicationContext()))
-            TraktService.sync(getApplicationContext(), TraktService.FLAG_SYNC_AUTO);
         addListener();
     }
 
