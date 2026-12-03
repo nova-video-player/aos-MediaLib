@@ -192,7 +192,7 @@ dependencies {
     // version aligned with external dependencies trakt-java tmdb-java (check pom.xml)
     implementation 'com.squareup.okhttp3:logging-interceptor:5.5.1'
     // stick with 2.10.0 since errors are showing up in sentry when using 2.11.0
-    implementation 'com.uwetrottmann.tmdb2:tmdb-java:2.13.0'
+    implementation 'com.uwetrottmann.tmdb2:tmdb-java:2.14.0'
     //api 'org.jupnp:org.jupnp:3.0.5'
     //api 'org.jupnp:org.jupnp.support:3.0.5'
     //api 'org.jupnp:org.jupnp.android:3.0.5'
@@ -204,7 +204,7 @@ dependencies {
     implementation "org.eclipse.jetty:jetty-server:${jettyVersion}"
     implementation "org.eclipse.jetty:jetty-servlet:${jettyVersion}"
     implementation "org.eclipse.jetty:jetty-client:${jettyVersion}"
-    implementation 'io.sentry:sentry:8.66.0'
+    implementation 'io.sentry:sentry:8.67.0'
     androidTestImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:core:1.7.0'
     androidTestImplementation 'androidx.test:runner:1.7.0'
