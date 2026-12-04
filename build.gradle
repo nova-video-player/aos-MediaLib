@@ -197,9 +197,9 @@ dependencies {
     //api 'org.jupnp:org.jupnp.support:3.0.5'
     //api 'org.jupnp:org.jupnp.android:3.0.5'
     // jUPnP fork carrying the AndroidNetworkAddressFactory logger fix (issue #1993), built by JitPack
-    api 'com.github.nova-video-player.jupnp:org.jupnp:3.0.5-nova3'
-    api 'com.github.nova-video-player.jupnp:org.jupnp.support:3.0.5-nova3'
-    api 'com.github.nova-video-player.jupnp:org.jupnp.android:3.0.5-nova3'
+    api 'com.github.nova-video-player.jupnp:org.jupnp:3.0.6-nova1'
+    api 'com.github.nova-video-player.jupnp:org.jupnp.support:3.0.6-nova1'
+    api 'com.github.nova-video-player.jupnp:org.jupnp.android:3.0.6-nova1'
     implementation 'javax.servlet:javax.servlet-api:4.0.1'
     implementation "org.eclipse.jetty:jetty-server:${jettyVersion}"
     implementation "org.eclipse.jetty:jetty-servlet:${jettyVersion}"
