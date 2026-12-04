@@ -204,6 +204,8 @@ public interface IMediaPlayer {
     public static final int MEDIA_INFO_AUDIO_TRACK_FAILED = 10002;
     public static final int MEDIA_INFO_SUBTITLE_TRACK_APPLIED = 10003;
     public static final int MEDIA_INFO_SUBTITLE_TRACK_FAILED = 10004;
+    /** The opened audio sink accepts decoded PCM (0) or compressed audio (1). */
+    public static final int MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED = 10005;
 
     // avos specific error
 
