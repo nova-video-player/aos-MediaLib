@@ -1034,6 +1034,16 @@ public class Trakt {
                         }
                     } else if (res.code() == 422) {
                         // Retrying the same payload cannot fix a validation error.
+                        String errorBody = "<empty>";
+                        try {
+                            if (res.errorBody() != null) {
+                                errorBody = res.errorBody().string();
+                            }
+                        } catch (IOException ioe) {
+                            errorBody = "<unreadable: " + ioe + ">";
+                        }
+                        log.error("exec request error 422 (validation); url={}, body={}",
+                                res.raw().request().url(), errorBody);
                         mLastExecException = new retrofit2.HttpException(res);
                         return null;
                     } else if (res.code() == 404) {
