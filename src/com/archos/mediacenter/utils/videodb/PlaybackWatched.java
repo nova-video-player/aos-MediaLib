@@ -95,6 +95,53 @@ public final class PlaybackWatched {
         return true;
     }
 
+    /**
+     * A pending 100% resume point is a finished viewing that the player could not record. Queue it
+     * as history at its original time, and clear the marker in the same transaction. The queue
+     * checks Trakt history before posting, since Trakt may already hold this viewing.
+     */
+    public static boolean queueFinishedViewing(ContentResolver resolver, VideoDbInfo info, String account) {
+        if (info.id < 0 || account == null || info.traktResume > -100 || info.lastTimePlayed <= 0) return false;
+        ContentValues values = new ContentValues();
+        values.put(VideoColumns.ARCHOS_TRAKT_SEEN, 1);
+        values.put(VideoColumns.ARCHOS_TRAKT_RESUME, 0);
+        values.putNull(VideoColumns.RESUME_ACCOUNT);
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+        ops.add(ContentProviderOperation.newUpdate(VIDEOS).withValues(values)
+                .withSelection("_id=? AND " + VideoColumns.ARCHOS_TRAKT_RESUME + "=? AND watch_revision=?",
+                        new String[]{Long.toString(info.id), Integer.toString(info.traktResume),
+                                Long.toString(info.watchRevision)})
+                .withExpectedCount(1).build());
+        int onlineId = 0;
+        try {
+            onlineId = Integer.parseInt(info.isShow ? info.scraperEpisodeId : info.scraperMovieId);
+        } catch (NumberFormatException ignored) {
+            // Handled below: without a usable Trakt identity the viewing cannot be uploaded.
+        }
+        if (onlineId <= 0) {
+            // No Trakt identity: the viewing stays watched locally, and the marker is cleared so it
+            // is not reconsidered on every sync.
+            org.slf4j.LoggerFactory.getLogger(PlaybackWatched.class).warn(
+                    "Finished viewing of file {} has no Trakt id; not uploaded", info.id);
+        } else {
+            ops.add(ContentProviderOperation.newInsert(PENDING)
+                    .withValue("session", "finished-" + info.id + "-" + info.lastTimePlayed)
+                    .withValue("file_id", info.id).withValue("account", account)
+                    .withValue("watched_at", info.lastTimePlayed).withValue("tmdb_id", onlineId)
+                    .withValue("episode", info.isShow ? 1 : 0).withValue("attempted", 1).build());
+        }
+        try {
+            resolver.applyBatch(VideoStore.AUTHORITY, ops);
+        } catch (OperationApplicationException | RemoteException e) {
+            org.slf4j.LoggerFactory.getLogger(PlaybackWatched.class).warn("Unable to queue finished viewing", e);
+            return false;
+        }
+        info.traktSeen = 1;
+        info.traktResume = 0;
+        info.resumeAccount = null;
+        return true;
+    }
+
     public static boolean saveProgress(ContentResolver resolver, VideoDbInfo info, int percent,
                                     String account) {
         if (info.id < 0 || account == null) return false;

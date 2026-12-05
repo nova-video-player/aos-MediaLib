@@ -172,6 +172,41 @@ public class PlaybackWatchedTest {
         assertEquals(0, loaded.cachedCredits(110_000));
     }
 
+    @Test public void finishedViewingIsQueuedOnceAndCheckedAgainstHistory() {
+        file.creditsStartMs = 84_000;
+        file.lastTimePlayed = 1_000;
+        assertTrue(PlaybackWatched.saveProgress(resolver, file, 92, "account"));
+        assertFalse(PlaybackWatched.queueFinishedViewing(resolver, file, "account"));
+        assertTrue(PlaybackWatched.saveProgress(resolver, file, 100, "account"));
+        VideoDbInfo stale = VideoDbInfo.fromId(resolver, 71);
+        stale.scraperMovieId = "42";
+        assertTrue(PlaybackWatched.queueFinishedViewing(resolver, file, "account"));
+        assertFalse(PlaybackWatched.queueFinishedViewing(resolver, stale, "account"));
+        assertEquals(1, queued());
+        VideoDbInfo loaded = VideoDbInfo.fromId(resolver, 71);
+        assertEquals(0, loaded.traktResume);
+        assertEquals(1, loaded.traktSeen);
+        assertNull(loaded.resumeAccount);
+
+        Trakt transport = mock(Trakt.class);
+        when(transport.findPlaybackWatch(any())).thenReturn(Trakt.Result.get(Trakt.Status.SUCCESS_ALREADY));
+        when(transport.clearWatchedPlayback(any())).thenReturn(Trakt.Status.SUCCESS);
+        assertEquals(Trakt.Status.SUCCESS, TraktService.uploadPlaybackWatches(resolver, transport, "account"));
+        verify(transport).findPlaybackWatch(argThat(item -> item.lastTimePlayed == 1_000));
+        verify(transport, never()).postPlaybackWatch(any());
+        assertEquals(0, queued());
+    }
+
+    @Test public void onlyHttp422IsAValidationError() {
+        retrofit2.HttpException rejected = new retrofit2.HttpException(retrofit2.Response.error(422,
+                okhttp3.ResponseBody.create("{}", okhttp3.MediaType.get("application/json"))));
+        retrofit2.HttpException unavailable = new retrofit2.HttpException(retrofit2.Response.error(503,
+                okhttp3.ResponseBody.create("{}", okhttp3.MediaType.get("application/json"))));
+        assertTrue(Trakt.isValidationError(new Trakt.Result(Trakt.Status.ERROR, rejected, Trakt.Result.ObjectType.NULL)));
+        assertFalse(Trakt.isValidationError(new Trakt.Result(Trakt.Status.ERROR, unavailable, Trakt.Result.ObjectType.NULL)));
+        assertFalse(Trakt.isValidationError(Trakt.Result.getError()));
+    }
+
     private int queued() {
         try (Cursor c = resolver.query(PlaybackWatched.PENDING, new String[]{"session"}, null, null, null)) {
             return c.getCount();

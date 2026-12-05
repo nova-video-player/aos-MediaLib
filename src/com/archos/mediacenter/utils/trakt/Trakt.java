@@ -790,7 +790,9 @@ public class Trakt {
         mWatchingSuccess = true;
         if (playbackResponse == null) {
             cleanWatching();
-            return handleRet(null, null, playbackResponse, ObjectType.NULL);
+            // Keep a 422 visible to callers: resending the same payload cannot succeed.
+            Exception rejected = isValidationError(mLastExecException) ? mLastExecException : null;
+            return handleRet(null, rejected, playbackResponse, ObjectType.NULL);
         }
         return handleRet(null, null, playbackResponse, ObjectType.PLAYBACK_RESPONSE);
     }
@@ -1438,6 +1440,15 @@ public class Trakt {
             clearTraktSyncState(editor);
         }
         editor.apply();
+    }
+
+    /** Whether Trakt rejected the request payload (HTTP 422), which a retry cannot fix. */
+    public static boolean isValidationError(Result result) {
+        return result != null && isValidationError(result.obj);
+    }
+
+    private static boolean isValidationError(Object error) {
+        return error instanceof retrofit2.HttpException && ((retrofit2.HttpException) error).code() == 422;
     }
 
     public static boolean shouldMarkAsSeen(float progress) {

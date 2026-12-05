@@ -685,6 +685,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 VideoStore.Video.VideoColumns.ARCHOS_LAST_TIME_PLAYED + " > 0",
                 null, null);
         
+        boolean queuedFinished = false;
         if (c1 != null) {
             if (c1.getCount() > 0) {
                 c1.moveToFirst();
@@ -693,10 +694,22 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                     if (videoInfo != null &&
                             (videoInfo.scraperMovieId != null || videoInfo.scraperEpisodeId != null) &&
                             videoInfo.traktResume < 0) {
+                        final int pendingPercent = Math.abs(videoInfo.traktResume);
+                        // A pending 100% is a finished viewing the player could not record, not a
+                        // resume point: Trakt rejects it as a pause. Send it through the history queue.
+                        if (pendingPercent >= 100 && videoInfo.creditsStartMs >= 0) {
+                            String account = videoInfo.resumeAccount != null
+                                    ? videoInfo.resumeAccount : Trakt.playbackAccount(mPreferences);
+                            if (PlaybackWatched.queueFinishedViewing(cr, videoInfo, account)) {
+                                log.info("syncResumePointsToTrakt: db->trakt {}{} finished viewing healed",
+                                        videoInfo.scraperTitle, videoInfo.isShow ? ", s" + videoInfo.scraperSeasonNr + "e" + videoInfo.scraperEpisodeNr : "");
+                                queuedFinished = true;
+                            }
+                            continue;
+                        }
                         // Skip upload if progress is below the minimum threshold: max(30s, 1%).
                         // This guards against accidental short plays that slipped through PlayerService
                         // (e.g. no duration available at stop time).
-                        final int pendingPercent = Math.abs(videoInfo.traktResume);
                         final float minPercent = videoInfo.duration > 0
                                 ? Math.max(Trakt.RESUME_THRESHOLD_PERCENT, Trakt.RESUME_THRESHOLD_MS * 100.0f / videoInfo.duration)
                                 : Trakt.RESUME_THRESHOLD_PERCENT;
@@ -738,12 +751,24 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                             } else if (result.status == Trakt.Status.ERROR_NETWORK || result.status == Trakt.Status.ERROR_ACCOUNT_LOCKED) {
                                 c1.close();
                                 return result.status;
+                            } else if (Trakt.isValidationError(result)) {
+                                // Trakt will reject the same payload on every launch: keep the local
+                                // resume point and stop retrying it.
+                                log.warn("syncResumePointsToTrakt: db->trakt {} rejected by Trakt (422), not retried",
+                                        videoInfo.scraperTitle);
+                                // Clear the pending marker only: a rejected request must not mark the file seen.
+                                acknowledgeResume(videoInfo, false);
                             }
                         }
                     }
                 } while (c1.moveToNext());
             }
             c1.close();
+        }
+        if (queuedFinished) {
+            // The playback queue already ran earlier in this sync; upload the new entries now.
+            Trakt.Status queueStatus = uploadPlaybackWatches();
+            if (queueStatus == Trakt.Status.ERROR_AUTH || queueStatus == Trakt.Status.ERROR_ACCOUNT_LOCKED) return queueStatus;
         }
 
         // save sync time
