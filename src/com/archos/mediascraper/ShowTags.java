@@ -54,6 +54,9 @@ public class ShowTags extends VideoTags {
     private static final Logger log = LoggerFactory.getLogger(ShowTags.class);
     private static final SimpleDateFormat sDateFormatter = new SimpleDateFormat("yyyy-MM-dd");
     protected Date mPremiered;
+    // NULL means unknown (not scraped since v65 or not provided by the source)
+    private Date mLastAirDate;
+    private String mStatus;
     private String mOriginalLanguage = "und";
     private String mOriginalTitle = "";
     private String mSpokenLanguages = "";
@@ -101,6 +104,44 @@ public class ShowTags extends VideoTags {
     }
 
     public Date getPremiered() { return mPremiered; }
+    public Date getLastAirDate() { return mLastAirDate; }
+    public String getStatus() { return mStatus; }
+
+    public void setLastAirDate(Date lastAirDate) {
+        mLastAirDate = lastAirDate == null || lastAirDate.getTime() == 0 ? null : lastAirDate;
+    }
+
+    public void setStatus(String status) {
+        mStatus = status == null || status.trim().isEmpty() ? null : status.trim();
+    }
+
+    /**
+     * IMDb-style run of the series: "2018–2023" when ended, "2022–" when still running,
+     * "2022" when the status is unknown, "" when the premiere date is unknown.
+     */
+    public String getYearRange() {
+        return formatYearRange(mPremiered, mLastAirDate, mStatus);
+    }
+
+    public static String formatYearRange(Date premiered, Date lastAirDate, String status) {
+        if (premiered == null || premiered.getTime() == 0) return "";
+        int startYear = yearOf(premiered.getTime());
+        String start = Integer.toString(startYear);
+        if (status == null || status.trim().isEmpty()) return start;
+        if (isEndedStatus(status)) {
+            if (lastAirDate == null || lastAirDate.getTime() == 0) return start;
+            int endYear = yearOf(lastAirDate.getTime());
+            return endYear > startYear ? start + "\u2013" + endYear : start;
+        }
+        return start + "\u2013";
+    }
+
+    public static boolean isEndedStatus(String status) {
+        if (status == null) return false;
+        String s = status.trim();
+        return "Ended".equalsIgnoreCase(s) || "Canceled".equalsIgnoreCase(s)
+                || "Cancelled".equalsIgnoreCase(s);
+    }
 
     public void setOriginalLanguage(String originalLanguage) {
         if (originalLanguage == null) {
@@ -154,7 +195,9 @@ public class ShowTags extends VideoTags {
         ScraperStore.Show.ORIGINAL_LANGUAGE, // 10
         ScraperStore.Show.ORIGINAL_TITLE,    // 11
         ScraperStore.Show.SPOKEN_LANGUAGES,  // 12
-        ScraperStore.Show.TITLE_LANGUAGE     // 13
+        ScraperStore.Show.TITLE_LANGUAGE,    // 13
+        ScraperStore.Show.LAST_AIR_DATE,     // 14
+        ScraperStore.Show.STATUS             // 15
     };
 
     private static final String NAME_SELECTION = ScraperStore.Show.NAME + "=?";
@@ -281,6 +324,9 @@ public class ShowTags extends VideoTags {
             values.put(ScraperStore.Show.IMDB_ID, mImdbId);
             values.put(ScraperStore.Show.CONTENT_RATING, mContentRating);
             values.put(ScraperStore.Show.PREMIERED, mPremiered == null ? null : Long.valueOf(mPremiered.getTime()));
+            // only write known values: a source without them must not erase stored data
+            if (mLastAirDate != null) values.put(ScraperStore.Show.LAST_AIR_DATE, Long.valueOf(mLastAirDate.getTime()));
+            if (mStatus != null) values.put(ScraperStore.Show.STATUS, mStatus);
             values.put(ScraperStore.Show.RATING, Float.valueOf(mRating));
             values.put(ScraperStore.Show.PLOT, mPlot);
             values.put(ScraperStore.Show.ORIGINAL_LANGUAGE, mOriginalLanguage);
@@ -477,7 +523,8 @@ public class ShowTags extends VideoTags {
 
     @Override
     public String toString() {
-        return super.toString() + " / PREMIERED=" + mPremiered;
+        return super.toString() + " / PREMIERED=" + mPremiered + " / LAST_AIR_DATE=" + mLastAirDate
+                + " / STATUS=" + mStatus;
     }
 
     private void readFromParcel(Parcel in) {
@@ -487,6 +534,8 @@ public class ShowTags extends VideoTags {
         mSpokenLanguages = in.readString();
         if (mSpokenLanguages == null) mSpokenLanguages = "";
         setTitleLanguage(in.readString());
+        mLastAirDate = readDate(in.readLong());
+        setStatus(in.readString());
     }
 
     @Override
@@ -497,6 +546,8 @@ public class ShowTags extends VideoTags {
         out.writeString(mOriginalTitle);
         out.writeString(mSpokenLanguages);
         out.writeString(mTitleLanguage);
+        out.writeLong(nonNull(mLastAirDate));
+        out.writeString(mStatus);
     }
 
     public void setPremiered(String string) {
@@ -737,6 +788,8 @@ public class ShowTags extends VideoTags {
                 String storedOriginalTitle = cursor.getString(11);
                 String storedSpokenLanguages = cursor.getString(12);
                 String storedTitleLanguage = cursor.getString(13);
+                Long storedLastAirDate = cursor.isNull(14) ? null : Long.valueOf(cursor.getLong(14));
+                String storedStatus = cursor.getString(15);
 
                 if (log.isDebugEnabled()) {
                     log.debug("updateInfo: show onlineId={} stored original_language={} original_title={} spoken_languages={} parsed original_language={} original_title={} spoken_languages={}",
@@ -765,7 +818,10 @@ public class ShowTags extends VideoTags {
                                 newStringIsBetter(storedOriginalLanguage, mOriginalLanguage) ||
                                 newStringIsBetter(storedOriginalTitle, mOriginalTitle) ||
                                 newStringIsBetter(storedSpokenLanguages, mSpokenLanguages) ||
-                                newStringIsBetter(storedTitleLanguage, mTitleLanguage);
+                                newStringIsBetter(storedTitleLanguage, mTitleLanguage) ||
+                                newStringIsBetter(storedStatus, mStatus) ||
+                                (mLastAirDate != null && (storedLastAirDate == null
+                                        || storedLastAirDate.longValue() != mLastAirDate.getTime()));
 
                 if (log.isDebugEnabled()) log.debug("updateInfo: show found in db: updateCover {}, updateBackdrop {} baseInfoChanged {}",
                         updateCover, updateBackdrop, baseInfoChanged);

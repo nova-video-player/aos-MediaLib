@@ -99,6 +99,8 @@ public class ShowIdParser {
             result.addStudioIfAbsent(network.name, '|', ',');
 
         result.setPremiered(serie.first_air_date);
+        result.setLastAirDate(serie.last_air_date);
+        result.setStatus(serie.status);
 
         if (serie.poster_path != null) {
             if (log.isDebugEnabled()) log.debug("getResult: {} has poster_path={}{}", serie.id, ScraperImage.TMPL, serie.poster_path);

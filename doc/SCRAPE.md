@@ -38,6 +38,19 @@ ensure grammatical leading articles are handled accurately during alphabetical t
 text cannot identify one language unambiguously, Nova stores `und`; rows that predate v59 are
 also backfilled to `und`.
 
+### Series run persistence
+
+`ShowIdParser` also stores TMDb's series `status` and `last_air_date` from the
+same show-details response (no extra request) in `status_show` and
+`last_air_date_show`. Details screens show the series run IMDb-style through
+`ShowTags.getYearRange()`: `2018–2023` for an `Ended`/`Canceled` series,
+`2022–` for any other known status, and the premiere year alone when the status
+is unknown (NULL, e.g. scraped before database v65 or imported from NFO). The
+values only change when the show details are fetched again, so a series that
+ends later keeps its open range until it is rescraped (Settings → Rescrape all
+or the manual whole-show refresh below). See
+[issue #2077](https://github.com/nova-video-player/aos-AVP/issues/2077).
+
 ### Manual whole-show refresh
 
 Confirming a whole-show change on TV or phone must start a fresh TMDb lookup,

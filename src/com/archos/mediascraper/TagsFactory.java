@@ -33,6 +33,7 @@ import com.archos.mediascraper.ScraperImage.Type;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.Hashtable;
 import java.util.LinkedList;
 import java.util.List;
@@ -677,6 +678,9 @@ public class TagsFactory {
             String originalTitle = getStringCol(cur, ScraperStore.Show.ORIGINAL_TITLE);
             String spokenLanguages = getStringCol(cur, ScraperStore.Show.SPOKEN_LANGUAGES);
             String titleLanguage = getStringCol(cur, ScraperStore.Show.TITLE_LANGUAGE);
+            int lastAirDateCol = cur.getColumnIndex(ScraperStore.Show.LAST_AIR_DATE);
+            Date lastAirDate = lastAirDateCol < 0 || cur.isNull(lastAirDateCol) ? null : new Date(cur.getLong(lastAirDateCol));
+            String status = getStringCol(cur, ScraperStore.Show.STATUS);
             String plot = getStringCol(cur, ScraperStore.Show.PLOT);
             String cover = getStringCol(cur, ScraperStore.Show.COVER);
             String actorName = getStringCol(cur, ScraperStore.Show.Actor.NAME);
@@ -702,6 +706,8 @@ public class TagsFactory {
                 tag.setPremiered(premiered);
             tag.setOriginalLanguage(originalLanguage);
             tag.setTitleLanguage(titleLanguage);
+            tag.setLastAirDate(lastAirDate);
+            tag.setStatus(status);
             tag.setOriginalTitle(originalTitle);
             tag.setSpokenLanguages(spokenLanguages == null || spokenLanguages.isEmpty() ? null :
                     java.util.Arrays.asList(spokenLanguages.split(",")));
@@ -1087,6 +1093,8 @@ public class TagsFactory {
                         ScraperStore.Show.BACKDROP_ID,          // 8
                         ScraperStore.Show.COVER,                // 9
                         ScraperStore.Show.BACKDROP,             // 10
+                        ScraperStore.Show.LAST_AIR_DATE,
+                        ScraperStore.Show.STATUS,
                 }, null, null, null);
         return buildShowTagsFromCursor(context, c, showId);
     }
@@ -1111,6 +1119,8 @@ public class TagsFactory {
                         ScraperStore.Show.BACKDROP,             // 11
                         ScraperStore.Show.TITLE_LANGUAGE,
                         ScraperStore.Show.GENRE_IDS,
+                        ScraperStore.Show.LAST_AIR_DATE,
+                        ScraperStore.Show.STATUS,
                 }, null, null, null);
         if (c != null && c.moveToFirst())
             showId = c.getLong(9);
@@ -1138,6 +1148,10 @@ public class TagsFactory {
                 if (titleLanguage >= 0) showTags.setTitleLanguage(c.getString(titleLanguage));
                 int genreIds = c.getColumnIndex(ScraperStore.Show.GENRE_IDS);
                 if (genreIds >= 0) showTags.setGenreIds(c.getString(genreIds));
+                int lastAirDate = c.getColumnIndex(ScraperStore.Show.LAST_AIR_DATE);
+                if (lastAirDate >= 0 && !c.isNull(lastAirDate)) showTags.setLastAirDate(new Date(c.getLong(lastAirDate)));
+                int status = c.getColumnIndex(ScraperStore.Show.STATUS);
+                if (status >= 0) showTags.setStatus(c.getString(status));
                 posterId = c.getLong(7);
                 backdropId = c.getLong(8);
                 int coverIdx = c.getColumnIndex(ScraperStore.Show.COVER);
