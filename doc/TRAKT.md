@@ -57,6 +57,8 @@ Do not trigger Trakt sync inside the per-file auto-scrape loop. Full scrape/re-s
 
 If scraping repairs metadata required for Trakt resume sync, such as adding a missing TMDb id or filling a previously unknown duration, the scrape completion hook should request pending progress sync (`FLAG_SYNC_PROGRESS`) so local `ARCHOS_TRAKT_RESUME < 0` values can be uploaded. Manual single-item scrape flows may trigger the Trakt hook immediately because they are scoped to one user action rather than a batch.
 
+The file scanner also calls this hook when it fills a missing duration for a scraped video. Each completed batch or manual scrape advances a local revision. The next playback sync uses that revision to refetch older Trakt bookmarks.
+
 ### Last Activity Check
 The system uses Trakt's "last activities" API to determine what needs syncing:
 
@@ -258,7 +260,7 @@ long lastActivityMoviePausedUtc = prefs.getLong(PREFERENCE_TRAKT_LAST_ACTIVITY_M
 long lastActivityEpisodePausedUtc = prefs.getLong(PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE_PAUSED, 0);
 long lastActivityPausedUtc = Math.max(lastActivityMoviePausedUtc, lastActivityEpisodePausedUtc);
 
-if (lastActivityPausedUtc <= lastSyncTime) {
+if (scanRevision == syncedResumeScan && lastActivityPausedUtc > 0 && lastActivityPausedUtc <= lastSyncTime) {
     return empty;  // No resume point changes, skip getPlaybackStatus()
 }
 ```
@@ -266,13 +268,8 @@ if (lastActivityPausedUtc <= lastSyncTime) {
 
 **Enhancement 2: Index-Aware Full Sync Safeguard** (IMPLEMENTED ✅)
 ```java
-// Detect new content indexed locally after last Trakt sync
-long lastIndexedUtcSeconds = prefs.getLong(AutoScrapeService.PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC, 0);
-if (lastIndexedUtcSeconds > lastSyncUtcSeconds) {
-    // Force FULL sync because:
-    // - New videos exist in local DB
-    // - Other device may have activity for those new videos
-    // - Incremental sync would miss them
+// Check the local revision before the remote paused_at shortcut.
+if (scanRevision != syncedResumeScan) {
     return exec(mTraktV2.sync().playback(null, null, null, PLAYBACK_HISTORY_SIZE));
 }
 ```
@@ -347,9 +344,9 @@ With Enhancement 2 (Index-aware):
 1-2. Same as above
 3. Device B scans SMB (new content indexed)
 4. Next sync:
-   - Index check: YES! (new content > lastSync) → Force FULL sync ✅
+   - The library revision changed, so the next request includes older bookmarks.
    - Catches MovieX activity from Device A ✅
-   - Updates resume point and watched status ✅
+   - Applies the bookmark when the file duration is available.
 ```
 
 ## Performance Optimizations
@@ -493,7 +490,7 @@ PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE           → Most recent episode activit
 ### Known Edge Cases
 1. **New Content + Concurrent Activity**: If Device B adds new content while Device A is syncing, Device B's next sync catches it (Enhancement 2)
 2. **Multiple Indexed Folders**: `getLastTimeVideoScrapedUtc()` is per-device; can't detect if only one folder refreshed (acceptable limitation per TRAKT_NOTES.md)
-3. **Unknown Duration on Resume Download**: If Trakt reports a resume percentage but the local DB duration is `0`, Nova cannot convert the percentage to milliseconds. Current behavior can update `ARCHOS_LAST_TIME_PLAYED` without creating a usable bookmark.
+3. **Unknown Duration on Resume Download**: Nova skips the bookmark and its playback timestamp until a scan supplies a duration. Successful sync records the library revision it processed, so a failed fetch or a scan that finishes during sync can be retried.
 4. **Very Large Libraries**: Performance acceptable for typical users; may be slow for 50k+ videos
 
 This synchronization strategy provides robust multi-device support while handling the complexities of distributed state management and conflict resolution in a video player environment.

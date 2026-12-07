@@ -917,22 +917,24 @@ public class VideoStoreImportImpl {
     private static final String[] ID_DATA_PROJ = new String[] {
             BaseColumns._ID,
             MediaColumnsDATA,
-            VideoColumns.ARCHOS_MEDIA_SCRAPER_ID
+            VideoColumns.ARCHOS_MEDIA_SCRAPER_ID,
+            VideoColumns.DURATION
     };
     private static final String UPDATE_WHERE = "remote_id=?";
-    /** scans every file in cursor and update database, also closes cursor */
-    private void handleScanCursor(Cursor c, ContentResolver cr, Context context, Blacklist blacklist) {
+    /** Scans a cursor window and returns whether Trakt can now match more bookmarks. */
+    private boolean handleScanCursor(Cursor c, ContentResolver cr, Context context, Blacklist blacklist) {
         // for some reasons doScan passes a a cursor with size > WINDOW_SIZE
         // thus only process WINDOW_SIZE entries
         int remaining = c != null ? c.getCount() : 0;
         if (c == null || remaining == 0) {
             if (c != null) c.close();
             if (log.isDebugEnabled()) log.debug("handleScanCursor: no media to scan");
-            return;
+            return false;
         }
 
         int scanned = 0;
         int scraped = 0;
+        boolean repairedDuration = false;
 
         ArrayList<ContentProviderOperation> operations = new ArrayList<ContentProviderOperation>();
         long time = System.currentTimeMillis() / 1000L;
@@ -949,12 +951,14 @@ public class VideoStoreImportImpl {
                 String id;
                 String path;
                 int scraperID;
+                long oldDuration;
                 try {
                     id = c.getString(0);
                     path = c.getString(1);
                     if (path.startsWith("/"))
                         path = "file://" + path;
                     scraperID = c.getInt(2);
+                    oldDuration = c.getLong(3);
                 } catch (IllegalStateException ignored) {
                     log.error("handleScanCursor: IllegalStateException caught, content deleted while scanning?");
                     //we silently ignore empty lines - it means content has been deleted while scanning
@@ -996,6 +1000,9 @@ public class VideoStoreImportImpl {
                                 .withValues(cv)
                                 .build()
                 );
+                if (scraperID > 0 && oldDuration <= 0 && parseLong(cv.getAsString(VideoColumns.DURATION), 0) > 0) {
+                    repairedDuration = true;
+                }
                 scanned++;
                 if (CHECK_NFO) {
                     // .nfo auto-parsing
@@ -1038,14 +1045,14 @@ public class VideoStoreImportImpl {
             try {
                 cr.applyBatch(VideoStore.AUTHORITY, operations);
             } catch (RemoteException | OperationApplicationException e1) {
+                repairedDuration = false;
                 log.error("handleScanCursor: RemoteException or OperationApplicationException applying batch", e1);
                 if (CRASH_ON_ERROR) throw new RuntimeException(e1);
             }
         }
         if (c != null) c.close();
         log.info("handleScanCursor: media scanned:" + scanned + " nfo-scraped:" + scraped);
-        if (scraped > 0)
-            TraktService.onNewVideo(context); // done once for the full import
+        return scraped > 0 || repairedDuration;
     }
 
     private static class Job {
@@ -1126,7 +1133,7 @@ public class VideoStoreImportImpl {
         if (log.isDebugEnabled()) log.debug("doScan: Scanning Metadata: {}", path);
         //initNoMedia(mCr);
         Cursor c = mCr.query(VideoStoreInternal.FILES, ID_DATA_PROJ, where, new String[]{ path }, null);
-        handleScanCursor(c, mCr, mContext, mBlackList);
+        if (handleScanCursor(c, mCr, mContext, mBlackList)) TraktService.onNewVideo(mContext);
     }
 
     private static final String SELF_NEEDS_SCAN = "scan_state < date_modified";
@@ -1142,6 +1149,7 @@ public class VideoStoreImportImpl {
         mIsImportInterrupted = false;
         Cursor c = null;
         int cursorCount = 0;
+        boolean syncTrakt = false;
         while (!mIsImportInterrupted) {
             try {
                 // for some reasons this does return a cursor with size > WINDOW_SIZE
@@ -1163,7 +1171,7 @@ public class VideoStoreImportImpl {
                 if (c != null) cursorCount = c.getCount();
                 else cursorCount = 0;
                 if (log.isDebugEnabled()) log.debug("doScan: new batch fetching window={} 0<= entries <={}, new batch cursor has size {}", WINDOW_SIZE, WINDOW_SIZE, cursorCount);
-                handleScanCursor(c, cr, context, blacklist);
+                syncTrakt |= handleScanCursor(c, cr, context, blacklist);
                 if (cursorCount < WINDOW_SIZE) { // avoid infinite loop: trusts that handleScanCursor processes all entries
                     if (log.isDebugEnabled()) log.debug("doScan: no more data after handleScanCursor, c.getCount()={}<WINDOW_SIZE={} exit loop", cursorCount, WINDOW_SIZE);
                     break;
@@ -1177,6 +1185,7 @@ public class VideoStoreImportImpl {
             }
         }
         if (c != null) c.close();
+        if (syncTrakt) TraktService.onNewVideo(context);
     }
 
     /** get MediaMetadata object or null for a path */

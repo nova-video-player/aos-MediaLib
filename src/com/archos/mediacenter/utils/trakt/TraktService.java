@@ -49,6 +49,7 @@ import com.archos.mediacenter.utils.videodb.PlaybackWatched;
 import com.archos.medialib.R;
 import com.archos.environment.NetworkState;
 import com.archos.mediaprovider.video.VideoStore;
+import com.archos.mediascraper.AutoScrapeService;
 import com.archos.mediascraper.BaseTags;
 import com.archos.mediascraper.ScrapeStatus;
 import com.uwetrottmann.trakt5.entities.BaseEpisode;
@@ -155,6 +156,8 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_TIME_CHECKED_UTC = "trakt_last_activity_time_checked_utc";
     public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_WATCHED = "trakt_last_time_sync_to_db_watched";
     public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS = "trakt_last_time_sync_to_db_progress";
+    private static final String PREFERENCE_RESUME_SCAN_REVISION = "resume_scan_revision";
+    static final String PREFERENCE_TRAKT_SYNCED_RESUME_SCAN = "trakt_synced_resume_scan";
     public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_WATCHED = "trakt_last_time_sync_watched";
     public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_PROGRESS = "trakt_last_time_sync_progress";
     public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_LIST = "trakt_last_time_sync_list";
@@ -565,12 +568,10 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         if (log.isDebugEnabled()) log.debug("syncPlaybackStatusHybrid start - combining original logic with new architecture");
         
         // 1. FETCH TRAKT DATA ONCE (like original) - single API call for efficiency
-        Trakt.Result resultTraktProgress = mTrakt.getPlaybackStatus();
-        java.util.List<PlaybackResponse> traktProgress = null;
-        if (resultTraktProgress.status == Trakt.Status.SUCCESS &&
-                resultTraktProgress.objType == Trakt.Result.ObjectType.MOVIES) {
-            traktProgress = (java.util.List<PlaybackResponse>) resultTraktProgress.obj;
-        }
+        long scanRevision = getResumeScanRevision(mPreferences);
+        Trakt.Result resultTraktProgress = mTrakt.getPlaybackStatusForScan(scanRevision);
+        if (resultTraktProgress.status != Trakt.Status.SUCCESS) return resultTraktProgress.status;
+        java.util.List<PlaybackResponse> traktProgress = (java.util.List<PlaybackResponse>) resultTraktProgress.obj;
         
         Trakt.Result resultTraktWatched = mTrakt.getWatchedStatus();
         java.util.List<HistoryEntry> traktWatched = null;
@@ -598,12 +599,12 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             return downloadStatus;
         }
 
-        // save sync time based on newest paused_at we processed
         long maxPaused = getMaxPausedAtSeconds(traktProgress);
         if (maxPaused <= 0) maxPaused = System.currentTimeMillis() / 1000L;
-        PreferenceManager.getDefaultSharedPreferences(TraktService.this)
-                .edit()
-                .putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, maxPaused)
+        long lastSync = mPreferences.getLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, 1);
+        mPreferences.edit()
+                .putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, Math.max(maxPaused, lastSync))
+                .putLong(PREFERENCE_TRAKT_SYNCED_RESUME_SCAN, scanRevision)
                 .apply();
 
         if (log.isDebugEnabled()) log.debug("syncPlaybackStatusHybrid complete - preserved original logic with new architecture");
@@ -1008,22 +1009,16 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         }
         if (log.isDebugEnabled()) log.debug("syncResumePointsToDb complete (pre-fetched)");
         
-        // save sync time
-        long maxPaused = getMaxPausedAtSeconds(traktVideos);
-        if (maxPaused <= 0) maxPaused = System.currentTimeMillis() / 1000L;
-        PreferenceManager.getDefaultSharedPreferences(TraktService.this)
-                .edit()
-                .putLong(PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, maxPaused)
-                .apply();
-        
         return Trakt.Status.SUCCESS;
     }
 
 
 
     private static void updateFromRemote(ContentResolver resolver, VideoDbInfo original, ContentValues values) {
+        // Selection arguments are strings; COALESCE has no column affinity to convert them.
         resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
-                "_id=? AND watch_revision=? AND COALESCE(Archos_lastTimePlayed,0)=? AND COALESCE(bookmark,0)=?",
+                "_id=? AND watch_revision=? AND COALESCE(Archos_lastTimePlayed,0)=CAST(? AS INTEGER)"
+                        + " AND COALESCE(bookmark,0)=CAST(? AS INTEGER)",
                 new String[]{Long.toString(original.id), Long.toString(original.watchRevision),
                         Long.toString(original.lastTimePlayed), Integer.toString(original.resume)});
     }
@@ -1508,7 +1503,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         if(Trakt.getSyncPlaybackPreference(mPreferences)) {
             if (log.isDebugEnabled()) log.debug("sync: using hybrid playback sync (preserves original logic + new improvements)");
             Trakt.Status hybridStatus = syncPlaybackStatusHybrid();
-            if (hybridStatus == Trakt.Status.ERROR_NETWORK || hybridStatus == Trakt.Status.ERROR_AUTH) {
+            if (hybridStatus != Trakt.Status.SUCCESS) {
                 return handleSyncStatus(hybridStatus, flag, "syncPlaybackStatusHybrid");
             }
         }
@@ -2052,13 +2047,21 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     // WARNING: this triggers a full sync thus do not use at each new video addition...
     // TODO: improvement, add a method to add a single new video
-    public static void onNewVideo(Context context) {
-        if (Trakt.isTraktV2Enabled(context, PreferenceManager.getDefaultSharedPreferences(context)))
+    public static synchronized void onNewVideo(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        prefs.edit().putLong(PREFERENCE_RESUME_SCAN_REVISION, getResumeScanRevision(prefs) + 1).apply();
+        if (Trakt.isTraktV2Enabled(context, prefs))
             // FLAG_SYNC_PROGRESS ensures pending negative ARCHOS_TRAKT_RESUME values are uploaded
             // after a metadata repair (e.g. TMDb ID added by re-scrape). Without it the upload still
             // runs via syncPlaybackStatusHybrid() when playback sync is enabled, but the flag makes
             // the intent explicit and future-proofs against flag-gated changes.
             new Client(context, null, false).sync(FLAG_SYNC_TO_DB_WATCHED|FLAG_SYNC_TO_TRAKT|FLAG_SYNC_MOVIES|FLAG_SYNC_SHOWS|FLAG_SYNC_PROGRESS);
+    }
+
+    static long getResumeScanRevision(SharedPreferences prefs) {
+        // Existing installations recorded only the last automatic scrape.
+        return prefs.getLong(PREFERENCE_RESUME_SCAN_REVISION,
+                prefs.getLong(AutoScrapeService.PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC, 0));
     }
 
     public static void syncAtStart(Context context) {

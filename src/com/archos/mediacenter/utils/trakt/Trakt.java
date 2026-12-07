@@ -849,6 +849,20 @@ public class Trakt {
     // get playback status from trakt: this covers only videos with progress/resume not watched!
     public Result getPlaybackStatus(int trial){
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+        return getPlaybackStatusForScan(TraktService.getResumeScanRevision(prefs));
+    }
+
+    Result getPlaybackStatusForScan(long scanRevision) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+        // A newly indexed file can match a bookmark older than the last remote pause.
+        if (scanRevision != prefs.getLong(TraktService.PREFERENCE_TRAKT_SYNCED_RESUME_SCAN, 0)) {
+            if (log.isDebugEnabled()) log.debug("getPlaybackStatus: library changed, fetching resume points without a start date");
+            List<PlaybackResponse> list = exec(mTraktV2.sync().playback(null, null, null, PLAYBACK_HISTORY_SIZE));
+            if (list == null)
+                return handleRet(null, mLastExecException != null ? mLastExecException : new Exception(), null, ObjectType.NULL);
+            return handleRet(null, null, list, ObjectType.MOVIES);
+        }
+
         long lastSyncUtcSeconds = prefs.getLong(TraktService.PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS, 1);
 
         // Skip sync if no resume point activity since last sync (use paused_at timestamps)
@@ -860,25 +874,6 @@ public class Trakt {
             if (log.isDebugEnabled()) log.debug("getPlaybackStatus: no resume point activity since last sync (lastActivityPaused={}, lastSync={}), skipping playback sync",
                     lastActivityPausedUtc, lastSyncUtcSeconds);
             return handleRet(null, null, new ArrayList<>(), ObjectType.MOVIES);
-        }
-
-        // Enhancement 2: Check if NEW CONTENT was indexed since last Trakt sync
-        // If yes, must do FULL sync because:
-        // - New movies exist locally that didn't exist when last sync happened
-        // - Other device may have already reported playback for those new movies
-        // - Incremental sync would miss them
-        long lastIndexedUtcSeconds = prefs.getLong(AutoScrapeService.PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC, 0);
-        if (lastIndexedUtcSeconds > lastSyncUtcSeconds) {
-            if (log.isDebugEnabled()) log.debug("getPlaybackStatus: new content indexed since last sync (lastIndexed={}, lastSync={}), forcing FULL sync to catch new movie activity",
-                    lastIndexedUtcSeconds, lastSyncUtcSeconds);
-            List<PlaybackResponse> list = exec(mTraktV2.sync().playback(null, null, null, PLAYBACK_HISTORY_SIZE));
-            if (list == null) {
-                if (log.isDebugEnabled()) log.debug("getPlaybackStatus: no playback history");
-                return handleRet(null, mLastExecException != null ? mLastExecException : new Exception(), null, ObjectType.NULL);
-            } else {
-                if (log.isDebugEnabled()) log.debug("getPlaybackStatus: playback history size is {}", list.size());
-                return handleRet(null, null, list, ObjectType.MOVIES);
-            }
         }
 
         // Enhancement 3: Use incremental sync - no new content, safe to delta sync
@@ -1375,6 +1370,7 @@ public class Trakt {
         editor.remove(KEY_TRAKT_SYNC_RESUME);
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_WATCHED);
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS);
+        editor.remove(TraktService.PREFERENCE_TRAKT_SYNCED_RESUME_SCAN);
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_TIME_SYNC_WATCHED);
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_TIME_SYNC_PROGRESS);
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_ACTIVITY);

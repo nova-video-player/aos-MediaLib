@@ -15,6 +15,7 @@
 package com.archos.mediaprovider.video;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -23,6 +24,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -35,6 +37,8 @@ import android.database.MatrixCursor;
 import android.os.Message;
 import android.provider.MediaStore;
 
+import com.archos.medialib.IMediaMetadataRetriever;
+import com.archos.medialib.MediaMetadata;
 import com.archos.mediaprovider.ImportState;
 import com.archos.mediaprovider.MediaRetrieverServiceClient;
 
@@ -85,7 +89,7 @@ public class VideoStoreImportNotificationTest {
     @Test
     public void screenshotIsClassifiedWithoutVideoRetrievalOrNotification() throws Exception {
         MatrixCursor cursor = scanCursor();
-        cursor.addRow(new Object[] {42L, "/storage/emulated/0/Pictures/Screenshots/test.png", 0});
+        cursor.addRow(new Object[] {42L, "/storage/emulated/0/Pictures/Screenshots/test.png", 0, 0});
 
         scan(cursor);
 
@@ -108,7 +112,7 @@ public class VideoStoreImportNotificationTest {
     @Test
     public void videoProgressIsRemovedOnCompletionWhileServiceStaysAlive() throws Exception {
         MatrixCursor cursor = scanCursor();
-        cursor.addRow(new Object[] {43L, "/storage/emulated/0/Movies/test.mp4", 1});
+        cursor.addRow(new Object[] {43L, "/storage/emulated/0/Movies/test.mp4", 1, 0});
 
         scan(cursor);
 
@@ -155,15 +159,31 @@ public class VideoStoreImportNotificationTest {
         assertNull(notification());
     }
 
-    private MatrixCursor scanCursor() {
-        return new MatrixCursor(new String[] {"_id", "_data", "ArchosMediaScraper_id"});
+    @Test
+    @Config(sdk = 33)
+    public void scanRequestsTraktOnlyWhenItSuppliesAMissingDuration() throws Exception {
+        String path = "/storage/emulated/0/Movies/test.mp4";
+        MediaMetadata metadata = mock(MediaMetadata.class);
+        when(metadata.has(IMediaMetadataRetriever.METADATA_KEY_DURATION)).thenReturn(true);
+        when(metadata.getString(IMediaMetadataRetriever.METADATA_KEY_DURATION)).thenReturn("100000");
+        when(retriever.getMetadata(eq(path), any(), any())).thenReturn(metadata);
+        MatrixCursor missing = scanCursor();
+        missing.addRow(new Object[] {43L, path, 1, 0});
+        assertTrue(scan(missing));
+        MatrixCursor known = scanCursor();
+        known.addRow(new Object[] {43L, path, 1, 100000});
+        assertFalse(scan(known));
     }
 
-    private void scan(Cursor cursor) throws Exception {
+    private MatrixCursor scanCursor() {
+        return new MatrixCursor(new String[] {"_id", "_data", "ArchosMediaScraper_id", "duration"});
+    }
+
+    private boolean scan(Cursor cursor) throws Exception {
         Method scan = VideoStoreImportImpl.class.getDeclaredMethod("handleScanCursor",
                 Cursor.class, ContentResolver.class, Context.class, Blacklist.class);
         scan.setAccessible(true);
-        scan.invoke(importer, cursor, resolver, service, mock(Blacklist.class));
+        return (boolean) scan.invoke(importer, cursor, resolver, service, mock(Blacklist.class));
     }
 
     private void finishWork() {
