@@ -118,6 +118,10 @@ public final class ScraperStore {
         public static final String NAME = "name_show";
         public static final String COVER = "cover_show";
         public static final String PREMIERED = "premiered_show";
+        /** TMDb last air date in epoch ms, NULL when unknown. */
+        public static final String LAST_AIR_DATE = "last_air_date_show";
+        /** Raw TMDb series status ("Ended", "Returning Series"...), NULL when unknown. */
+        public static final String STATUS = "status_show";
         public static final String RATING = "rating_show";
         public static final String PLOT = "plot_show";
         /** TMDb original language: ISO 639-1, or ISO 639-2 "und" when unavailable. */

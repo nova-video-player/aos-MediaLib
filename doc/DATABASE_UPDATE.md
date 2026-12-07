@@ -445,7 +445,25 @@ exposes the result as `scraper_title_language`.
 - Do not add these columns to the frozen v36 `MOVIE_TABLE_CREATE`; fresh
   databases receive them when `onCreate()` replays migration 58.
 
-## 9. Pre-commit checklist
+## 10. Version 65: series run (issue #2077)
+
+Version 65 adds two nullable columns to `show` through
+`ScraperTables.upgradeTo(db, 65)`, a pure column add (§3a) with no view,
+trigger or rebuild change:
+
+- `last_air_date_show` (INTEGER, epoch ms like `premiered_show`): TMDb
+  `last_air_date`.
+- `status_show` (TEXT): raw TMDb series status, such as `Ended`, `Canceled` or
+  `Returning Series`.
+
+NULL means unknown, so there is no backfill: rows scraped before v65 keep NULL
+until the show is rescraped, and the UI then shows the premiere year only.
+`ShowTags.save()` never writes NULL over a stored value, and a different status
+or last air date counts as a base-info change so a rescrape records that a
+series ended. The columns are not exposed by the `video` view; details screens
+read them through `TagsFactory.buildShowTags()`.
+
+## 11. Pre-commit checklist
 
 - [ ] New step gated `if (oldVersion < N && newVersion >= N)`.
 - [ ] No released migration's intended result was changed; any compatibility

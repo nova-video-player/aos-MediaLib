@@ -47,7 +47,7 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
     // that is what onCreate creates
     private static final int DATABASE_CREATE_VERSION = 36; // initial version for v1.0 of nova (archos was 10)
     // that is the current version
-    private static final int DATABASE_VERSION = 64;
+    private static final int DATABASE_VERSION = 65;
     private static final String DATABASE_NAME = "media.db";
 
     // (Integer.MAX_VALUE / 2) rounded to human readable form
@@ -2042,6 +2042,10 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
                     + "WHERE credits_start_ms>0");
             SQLiteUtils.dropView(db, VIDEO_VIEW_NAME);
             db.execSQL(addPlaybackViewColumns(CREATE_VIDEO_VIEW_V63, "    provider_credits_ms, provider_duration_ms"));
+        }
+        if (oldVersion < 65 && newVersion >= 65) {
+            if (log.isDebugEnabled()) log.debug("onUpgrade: {} - adding show last air date and status", 65);
+            ScraperTables.upgradeTo(db, 65);
         }
     }
 

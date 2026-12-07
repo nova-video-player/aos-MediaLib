@@ -1577,6 +1577,14 @@ public final class ScraperTables {
             // The actual name->id backfill needs resources and is performed by VideoOpenHelper
             // via backfillGenreIds once the schema is in place.
         }
+        if (toVersion == 65) {
+            if (log.isDebugEnabled()) log.debug("upgradeTo: {} - adding show last air date and status", toVersion);
+            // NULL means unknown: rows scraped before v65 keep NULL until rescraped.
+            db.execSQL("ALTER TABLE " + SHOW_TABLE_NAME + " ADD COLUMN " +
+                    ScraperStore.Show.LAST_AIR_DATE + " INTEGER DEFAULT (NULL)");
+            db.execSQL("ALTER TABLE " + SHOW_TABLE_NAME + " ADD COLUMN " +
+                    ScraperStore.Show.STATUS + " TEXT DEFAULT (NULL)");
+        }
     }
 
     /**

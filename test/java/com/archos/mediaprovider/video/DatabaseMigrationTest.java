@@ -192,6 +192,41 @@ public class DatabaseMigrationTest {
     }
 
     @Test
+    public void testMigrationV65AddsShowRunColumnsAsUnknown() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String dbName = "test_migration_v65.db";
+        context.deleteDatabase(dbName);
+
+        try (VideoOpenHelper helper64 = new VideoOpenHelper(context, dbName, 64)) {
+            SQLiteDatabase db = helper64.getWritableDatabase();
+            assertFalse(columnExists(db, "show", ScraperStore.Show.LAST_AIR_DATE));
+            assertFalse(columnExists(db, "show", ScraperStore.Show.STATUS));
+            db.execSQL("INSERT INTO show (_id, name_show, premiered_show, s_online_id) "
+                    + "VALUES (1, 'Legacy show', 1028246400000, 1437)");
+        }
+        try (VideoOpenHelper helper65 = new VideoOpenHelper(context, dbName, 65)) {
+            SQLiteDatabase db = helper65.getWritableDatabase();
+            assertEquals(65, db.getVersion());
+            assertTrue(columnExists(db, "show", ScraperStore.Show.LAST_AIR_DATE));
+            assertTrue(columnExists(db, "show", ScraperStore.Show.STATUS));
+            // existing data preserved, new information unknown (NULL) until rescraped
+            assertEquals("Legacy show:1028246400000:1437", querySingleString(db,
+                    "SELECT name_show || ':' || premiered_show || ':' || s_online_id FROM show WHERE _id = 1"));
+            assertEquals("1", querySingleString(db, "SELECT count(*) FROM show WHERE _id = 1 AND "
+                    + ScraperStore.Show.LAST_AIR_DATE + " IS NULL AND " + ScraperStore.Show.STATUS + " IS NULL"));
+            db.execSQL("INSERT INTO show (_id, name_show, " + ScraperStore.Show.LAST_AIR_DATE + ", "
+                    + ScraperStore.Show.STATUS + ") VALUES (2, 'Ended show', 1041379200000, 'Ended')");
+            assertEquals("Ended", querySingleString(db, "SELECT " + ScraperStore.Show.STATUS
+                    + " FROM show WHERE _id = 2"));
+            assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
+            assertEquals(0, foreignKeyViolationCount(db));
+            assertEquals(0, getWritableSchema(db));
+        } finally {
+            context.deleteDatabase(dbName);
+        }
+    }
+
+    @Test
     public void testMigrationV62AddsGenreIdsAndBackfills() {
         Context context = ApplicationProvider.getApplicationContext();
         String dbName = "test_migration_v62.db";
