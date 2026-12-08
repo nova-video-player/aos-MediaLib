@@ -554,11 +554,25 @@ offline Kodi library reconstruction is a stated goal.
 
 Nova does not scrape/store these, so emitting them needs upstream work first:
 `<originaltitle>`, `<sorttitle>`, `<tagline>`, `<country>`, `<originallanguage>`,
-show `<status>`, user `<tag>`, rating votes/provider provenance, actor `<thumb>`
+user `<tag>`, rating votes/provider provenance, actor `<thumb>`
 and `<order>`, and named seasons. `dateadded`, play count and some stream data may
 exist elsewhere in the media database, so those are group B rather than truly
-unstored. Original title, tagline, country/language and show status are the most
-useful future TMDb/tag/database additions; `<top250>` is low value.
+unstored. Original title, tagline and country/language are the most useful future
+TMDb/tag/database additions; `<top250>` is low value. Show status is now stored
+and round-trips (see below).
+
+## P3 - Show `<status>` and `<enddate>` [DONE]
+
+Issue #2077 stores the TMDb series status and last air date (database v65).
+`tvshow` export writes `<status>` right after `<premiered>`, the position and
+free-text value Kodi uses (`VideoInfoTag.cpp`), and `<enddate>yyyy-MM-dd</enddate>`
+as Jellyfin/Emby do. Kodi has no end-date tag and ignores unknown tags.
+`<enddate>` is written only for an `Ended`/`Canceled` series: TMDb's last air date
+of a running series is its latest episode, not an end date. Unknown values are
+omitted. `NfoShowHandler` reads both tags; empty or unparsable values stay unknown
+and never erase stored data. A Kodi NFO with `<status>Ended</status>` but no end
+date therefore shows only the premiere year; Jellyfin's `Continuing` shows an
+open range. Covered by `NfoWriterTest` and `NfoShowHandlerTest`.
 
 ## P3 - Multi-episode files are not representable in Nova's current model
 

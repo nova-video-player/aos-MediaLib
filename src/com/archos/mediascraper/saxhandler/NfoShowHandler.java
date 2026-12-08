@@ -57,6 +57,8 @@ public class NfoShowHandler extends BasicHandler {
     private static final int WRITER = 17;
     private static final int YEAR = 18;
     private static final int UNIQUEID = 19;
+    private static final int STATUS = 20;
+    private static final int ENDDATE = 21;
 
     static {
         STRINGS.addKey("tvshow", ROOT);
@@ -79,6 +81,8 @@ public class NfoShowHandler extends BasicHandler {
         STRINGS.addKey("writer", WRITER);
         STRINGS.addKey("year", YEAR);
         STRINGS.addKey("uniqueid", UNIQUEID);
+        STRINGS.addKey("status", STATUS);
+        STRINGS.addKey("enddate", ENDDATE);
     }
 
     private ShowTags mResult;
@@ -154,6 +158,8 @@ public class NfoShowHandler extends BasicHandler {
                     case ID:
                     case GENRE:
                     case IMDBID:
+                    case STATUS:
+                    case ENDDATE:
                     case DIRECTOR:
                     case WRITER:
                     case YEAR:
@@ -236,6 +242,12 @@ public class NfoShowHandler extends BasicHandler {
                         break;
                     case YEAR:
                         mYear = parseInt(getString());
+                        break;
+                    case STATUS:
+                        mResult.setStatus(getString());
+                        break;
+                    case ENDDATE:
+                        mResult.setLastAirDate(getString());
                         break;
                     case UNIQUEID:
                         if ("tmdb".equalsIgnoreCase(mUniqueIdType)) {

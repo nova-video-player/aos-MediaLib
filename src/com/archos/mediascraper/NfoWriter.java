@@ -247,6 +247,11 @@ public class NfoWriter {
             textTag(serializer, "plot", tag.getPlot());
             textTag(serializer, "mpaa", tag.getContentRating());
             textTag(serializer, "premiered", formatShowDate(tag.getPremiered()));
+            // <status> as written by Kodi; <enddate> as written by Jellyfin/Emby, only for an
+            // ended series since TMDb's last air date of a running one is not an end date
+            textTag(serializer, "status", tag.getStatus());
+            if (ShowTags.isEndedStatus(tag.getStatus()))
+                textTag(serializer, "enddate", formatShowDate(tag.getLastAirDate()));
             textTag(serializer, "id", tag.getOnlineId());
             textTag(serializer, "tmdbid", tag.getOnlineId());
             textTag(serializer, "imdbid", tag.getImdbId());

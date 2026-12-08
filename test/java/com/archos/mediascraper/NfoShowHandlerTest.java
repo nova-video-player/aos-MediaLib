@@ -9,6 +9,7 @@
 package com.archos.mediascraper;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import android.net.Uri;
 
@@ -95,6 +96,58 @@ public class NfoShowHandlerTest {
                 + "<id>999</id><uniqueid type=\"tvdb\">555</uniqueid></tvshow>");
 
         assertEquals(999, tags.getOnlineId());
+    }
+
+    @Test
+    public void readsKodiStatusWithoutEndDate() throws Exception {
+        ShowTags tags = parse("<tvshow><title>Show</title><premiered>2018-01-10</premiered>"
+                + "<status>Ended</status></tvshow>");
+        assertEquals("Ended", tags.getStatus());
+        assertNull(tags.getLastAirDate());
+        assertEquals("2018", tags.getYearRange());
+    }
+
+    @Test
+    public void readsJellyfinStatusAndEndDate() throws Exception {
+        ShowTags tags = parse("<tvshow><title>Show</title><premiered>2018-01-10</premiered>"
+                + "<status>Ended</status><enddate>2023-05-10</enddate></tvshow>");
+        assertEquals("2018\u20132023", tags.getYearRange());
+    }
+
+    @Test
+    public void continuingStatusShowsOpenRange() throws Exception {
+        ShowTags tags = parse("<tvshow><title>Show</title><premiered>2022-03-01</premiered>"
+                + "<status>Continuing</status></tvshow>");
+        assertEquals("2022\u2013", tags.getYearRange());
+    }
+
+    @Test
+    public void missingOrInvalidRunIsUnknown() throws Exception {
+        ShowTags tags = parse("<tvshow><title>Show</title><premiered>2022-03-01</premiered>"
+                + "<status> </status><enddate>soon</enddate></tvshow>");
+        assertNull(tags.getStatus());
+        assertNull(tags.getLastAirDate());
+        assertEquals("2022", tags.getYearRange());
+    }
+
+    @Test
+    public void exportedRunRoundTrips() throws Exception {
+        ShowTags written = new ShowTags();
+        written.setTitle("Firefly");
+        written.setPremiered("2002-09-20");
+        written.setStatus("Ended");
+        written.setLastAirDate("2003-08-04");
+        java.io.StringWriter output = new java.io.StringWriter();
+        org.xmlpull.v1.XmlSerializer serializer = android.util.Xml.newSerializer();
+        serializer.setOutput(output);
+        NfoWriter.writeXmlInner(serializer, written);
+        serializer.flush();
+
+        ShowTags read = parse(output.toString());
+
+        assertEquals("Ended", read.getStatus());
+        assertEquals(written.getLastAirDate(), read.getLastAirDate());
+        assertEquals("2002\u20132003", read.getYearRange());
     }
 
     private static ShowTags parse(String xml) throws Exception {

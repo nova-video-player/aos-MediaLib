@@ -45,7 +45,9 @@ same show-details response (no extra request) in `status_show` and
 `last_air_date_show`. Details screens show the series run IMDb-style through
 `ShowTags.getYearRange()`: `2018–2023` for an `Ended`/`Canceled` series,
 `2022–` for any other known status, and the premiere year alone when the status
-is unknown (NULL, e.g. scraped before database v65 or imported from NFO). The
+is unknown (NULL, e.g. scraped before database v65 or imported from an NFO
+without `<status>`). NFO export/import carries them as `<status>` and, for an
+ended series, `<enddate>` (see `NFO_IMPROVEMENTS.md`). The
 values only change when the show details are fetched again, so a series that
 ends later keeps its open range until it is rescraped (Settings → Rescrape all
 or the manual whole-show refresh below). See

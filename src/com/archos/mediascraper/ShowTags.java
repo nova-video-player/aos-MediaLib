@@ -49,6 +49,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 
 public class ShowTags extends VideoTags {
     private static final Logger log = LoggerFactory.getLogger(ShowTags.class);
@@ -109,6 +110,17 @@ public class ShowTags extends VideoTags {
 
     public void setLastAirDate(Date lastAirDate) {
         mLastAirDate = lastAirDate == null || lastAirDate.getTime() == 0 ? null : lastAirDate;
+    }
+
+    /** NFO "yyyy-MM-dd" end date; empty or invalid means unknown. */
+    public void setLastAirDate(String string) {
+        mLastAirDate = null;
+        if (TextUtils.isEmpty(string)) return;
+        try {
+            setLastAirDate(new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(string.trim()));
+        } catch (ParseException e) {
+            log.warn("Illegal last air date format [{}]", string);
+        }
     }
 
     public void setStatus(String status) {

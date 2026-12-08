@@ -124,6 +124,54 @@ public class NfoWriterTest {
         assertTrue(exportContext.contains(exportKey));
     }
 
+    @Test
+    public void endedShowWritesStatusAndEndDate() throws Exception {
+        ShowTags tags = new ShowTags();
+        tags.setTitle("Firefly");
+        tags.setPremiered("2002-09-20");
+        tags.setStatus("Ended");
+        tags.setLastAirDate("2003-08-04");
+
+        String xml = writeShow(tags);
+
+        assertTrue(xml.contains("<premiered>2002-09-20</premiered><status>Ended</status>"
+                + "<enddate>2003-08-04</enddate>"));
+    }
+
+    @Test
+    public void runningShowWritesStatusWithoutEndDate() throws Exception {
+        ShowTags tags = new ShowTags();
+        tags.setTitle("Running");
+        tags.setStatus("Returning Series");
+        tags.setLastAirDate("2026-11-30");
+
+        String xml = writeShow(tags);
+
+        assertTrue(xml.contains("<status>Returning Series</status>"));
+        assertFalse(xml.contains("<enddate>"));
+    }
+
+    @Test
+    public void unknownRunWritesNeitherStatusNorEndDate() throws Exception {
+        ShowTags tags = new ShowTags();
+        tags.setTitle("Legacy");
+        tags.setPremiered("2002-09-20");
+
+        String xml = writeShow(tags);
+
+        assertFalse(xml.contains("<status>"));
+        assertFalse(xml.contains("<enddate>"));
+    }
+
+    private static String writeShow(ShowTags tags) throws Exception {
+        StringWriter output = new StringWriter();
+        XmlSerializer serializer = Xml.newSerializer();
+        serializer.setOutput(output);
+        NfoWriter.writeXmlInner(serializer, tags);
+        serializer.flush();
+        return output.toString();
+    }
+
     private static String writeMovie(MovieTags tags) throws Exception {
         StringWriter output = new StringWriter();
         XmlSerializer serializer = Xml.newSerializer();
