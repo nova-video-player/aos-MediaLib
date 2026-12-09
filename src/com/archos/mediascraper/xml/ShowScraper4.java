@@ -547,9 +547,13 @@ public class ShowScraper4 extends BaseScraper2 {
                     showTags.setOriginalTitle(refreshedShowMetadata.getOriginalTitle());
                     showTags.setSpokenLanguages(refreshedShowMetadata.getSpokenLanguages().isEmpty()
                             ? null : java.util.Arrays.asList(refreshedShowMetadata.getSpokenLanguages().split(",")));
-                    if (log.isDebugEnabled()) log.debug("getDetailsInternal: applied refreshed source metadata to known show {}: language={} title={} spoken={}",
+                    // the series run changes over time and rows scraped before db v65 have none:
+                    // take it from the refreshed source, ShowTags.save() never erases it with null
+                    if (refreshedShowMetadata.getStatus() != null) showTags.setStatus(refreshedShowMetadata.getStatus());
+                    if (refreshedShowMetadata.getLastAirDate() != null) showTags.setLastAirDate(refreshedShowMetadata.getLastAirDate());
+                    if (log.isDebugEnabled()) log.debug("getDetailsInternal: applied refreshed source metadata to known show {}: language={} title={} spoken={} status={} lastAirDate={}",
                             showId, showTags.getOriginalLanguage(), showTags.getOriginalTitle(),
-                            showTags.getSpokenLanguages());
+                            showTags.getSpokenLanguages(), showTags.getStatus(), showTags.getLastAirDate());
                 }
             }
 
