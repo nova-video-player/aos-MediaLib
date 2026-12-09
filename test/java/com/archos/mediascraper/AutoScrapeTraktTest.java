@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.archos.mediascraper;
+
+import android.app.Application;
+import android.content.Context;
+import android.content.Intent;
+import android.database.DatabaseUtils;
+import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+
+import androidx.preference.PreferenceManager;
+
+import com.archos.environment.ArchosUtils;
+import com.archos.environment.NetworkState;
+import com.archos.mediacenter.utils.trakt.Trakt;
+import com.archos.mediacenter.utils.trakt.TraktService;
+import com.archos.medialib.R;
+import com.archos.mediaprovider.VideoDb;
+import com.archos.mediaprovider.video.ScraperStore;
+import com.archos.mediaprovider.video.VideoProvider;
+import com.archos.mediaprovider.video.VideoStore;
+import com.archos.mediascraper.preprocess.SearchInfo;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.getStaticField;
+import static org.robolectric.util.ReflectionHelpers.setStaticField;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33, application = Application.class, shadows = {
+        AutoScrapeTraktTest.ConnectedNetwork.class, AutoScrapeTraktTest.TestNfo.class,
+        AutoScrapeTraktTest.TestScraper.class})
+public class AutoScrapeTraktTest {
+    private Application app;
+    private AutoScrapeService service;
+    private SQLiteDatabase db;
+
+    @Before public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        ArchosUtils.setGlobalContext(app);
+        setStaticField(VideoDb.class, "instance", null);
+        Robolectric.setupContentProvider(VideoProvider.class, VideoStore.AUTHORITY);
+        Robolectric.setupContentProvider(VideoProvider.class, ScraperStore.AUTHORITY);
+        db = VideoDb.get(app);
+        PreferenceManager.getDefaultSharedPreferences(app).edit()
+                .putString(Trakt.KEY_TRAKT_ACCESS_TOKEN, "test-account")
+                .putBoolean(app.getString(R.string.network_nfo_parse_prefkey), true)
+                .putBoolean(app.getString(R.string.nfo_export_auto_prefkey), false).apply();
+        service = Robolectric.buildService(AutoScrapeService.class).create().get();
+    }
+
+    @Test public void onlineMatchesRequestOneSyncAndAnEmptyRescanRequestsNone() throws Exception {
+        addFile(71, "First");
+        addFile(72, "Second");
+        runScrape();
+        assertSynced(2);
+        runScrape();
+        assertNull(shadowOf(app).getNextStartedService());
+    }
+
+    @Test public void nfoOnlyBatchRequestsSync() throws Exception {
+        addFile(71, "Sidecar");
+        runScrape();
+        assertSynced(1);
+    }
+
+    @Test public void interruptBeforeSecondSaveStillSyncsFirstMatch() throws Exception {
+        addFile(71, "First");
+        addFile(72, "Interrupt");
+        runScrape();
+        assertSynced(1);
+    }
+
+    private void addFile(int id, String title) {
+        db.execSQL("INSERT INTO files(_id,remote_id,_data,title,media_type,volume_hidden) VALUES(?,?,?,?,3,0)",
+                new Object[]{id, id, "smb://test/share/" + title + ".mkv", title});
+    }
+
+    private void runScrape() throws InterruptedException {
+        service.startScraping(false, false);
+        AtomicReference<Thread> owner = getStaticField(AutoScrapeService.class, "sScrapeWorker");
+        Thread worker = owner.get();
+        if (worker != null) {
+            worker.join(10000);
+            assertFalse("Scrape worker did not finish", worker.isAlive());
+        }
+    }
+
+    private void assertSynced(int savedMovies) {
+        assertEquals(savedMovies, DatabaseUtils.queryNumEntries(db, "movie"));
+        Intent sync = shadowOf(app).getNextStartedService();
+        assertNotNull("Expected a post-scrape Trakt sync", sync);
+        assertEquals(TraktService.class.getName(), sync.getComponent().getClassName());
+        assertTrue(sync.getAction().endsWith(".SYNC"));
+        int flags = sync.getIntExtra("flag_sync", 0);
+        assertTrue((flags & TraktService.FLAG_SYNC_TO_DB_WATCHED) != 0);
+        assertTrue((flags & TraktService.FLAG_SYNC_PROGRESS) != 0);
+        assertNull(shadowOf(app).getNextStartedService());
+    }
+
+    private static MovieTags movie(String title) {
+        MovieTags tags = new MovieTags();
+        tags.setTitle(title);
+        tags.setOnlineId(42);
+        return tags;
+    }
+
+    @Implements(value = NetworkState.class, isInAndroidSdk = false)
+    public static class ConnectedNetwork {
+        @Implementation protected static boolean isLocalNetworkConnected(Context context) { return true; }
+    }
+
+    @Implements(value = NfoParser.class, isInAndroidSdk = false)
+    public static class TestNfo {
+        @Implementation protected static BaseTags getTagForFile(Uri uri, Context context) {
+            return "Sidecar.mkv".equals(uri.getLastPathSegment()) ? movie("Sidecar") : null;
+        }
+    }
+
+    @Implements(value = Scraper.class, isInAndroidSdk = false)
+    public static class TestScraper {
+        @Implementation protected ScrapeDetailResult getAutoDetails(SearchInfo info) {
+            String name = info.getOriginalUri().getLastPathSegment();
+            assertNotEquals("Sidecar.mkv", name);
+            if ("Interrupt.mkv".equals(name)) Thread.currentThread().interrupt();
+            return new ScrapeDetailResult(movie(name), true, null, ScrapeStatus.OKAY, null);
+        }
+    }
+}

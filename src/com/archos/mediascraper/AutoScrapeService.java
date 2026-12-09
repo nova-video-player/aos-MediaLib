@@ -768,10 +768,10 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                 public int mNetworkOrScrapErrors; //when errors equals to number of files to scrap, stop looping.
                 boolean notScraped;
                 boolean noScrapeError;
-                int totalNumberOfFilesScraped = 0;
 
                 public void run() {
                     Cursor cursor = null;
+                    boolean savedMetadata = false;
                     try {
                         if (log.isDebugEnabled()) log.debug("startScraping: thread starting");
                         nb.setContentTitle(getString(R.string.scraping_in_progress));
@@ -962,6 +962,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                                 pendingPersistenceRetryIds.add(ID);
                                             } else {
                                                 nfoPersisted = true;
+                                                savedMetadata = true;
                                             }
                                         } else {
                                             if (log.isTraceEnabled()) log.trace("startScraping: oh oh NFO ID = -1 ");
@@ -1086,7 +1087,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                             // result exists thus scraped and no error for now
                                             notScraped = false;
                                             sNumberOfFilesScraped++;
-                                            totalNumberOfFilesScraped++;
+                                            savedMetadata = true;
                                             noScrapeError = true;
                                             if (log.isTraceEnabled() && result.tag.getTitle() != null)
                                                 log.trace("startScraping: info {}", result.tag.getTitle());
@@ -1208,16 +1209,6 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                 WrapperChannelManager.refreshChannels(AutoScrapeService.this);
                             }
                         });
-
-                        //Trakt Stuff
-                        if (totalNumberOfFilesScraped > 0) {
-                            // Save the last scraped timestamp in UTC seconds
-                            long utcSeconds = System.currentTimeMillis() / 1000L;
-                            PreferenceManager.getDefaultSharedPreferences(AutoScrapeService.this)
-                                    .edit()
-                                    .putLong(PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC, utcSeconds).apply();
-                            TraktService.onNewVideo(AutoScrapeService.this); // should be done only at the end to not resync in loop
-                        }
                     } finally {
                         Thread current = Thread.currentThread();
                         try {
@@ -1241,6 +1232,13 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             LoaderUtils.setScrapeInProgress(false);
                             LoaderUtils.setBulkScrapeInProgress(false);
                             LoaderUtils.clearPostScanScrapePending(AutoScrapeService.this);
+
+                            // Earlier saves still need a sync if a later round is empty or interrupted.
+                            if (savedMetadata) {
+                                PreferenceManager.getDefaultSharedPreferences(AutoScrapeService.this).edit()
+                                        .putLong(PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC, System.currentTimeMillis() / 1000L).apply();
+                                TraktService.onNewVideo(AutoScrapeService.this);
+                            }
 
                             // Notify UI that scraping is complete so boxes can be refreshed
                             Intent intent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FINISHED, null);
