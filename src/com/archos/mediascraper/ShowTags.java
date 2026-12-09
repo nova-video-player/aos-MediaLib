@@ -341,9 +341,9 @@ public class ShowTags extends VideoTags {
             if (mStatus != null) values.put(ScraperStore.Show.STATUS, mStatus);
             values.put(ScraperStore.Show.RATING, Float.valueOf(mRating));
             values.put(ScraperStore.Show.PLOT, mPlot);
-            values.put(ScraperStore.Show.ORIGINAL_LANGUAGE, mOriginalLanguage);
-            values.put(ScraperStore.Show.ORIGINAL_TITLE, mOriginalTitle);
-            values.put(ScraperStore.Show.SPOKEN_LANGUAGES, mSpokenLanguages);
+            if (!"und".equals(mOriginalLanguage)) values.put(ScraperStore.Show.ORIGINAL_LANGUAGE, mOriginalLanguage);
+            if (!mOriginalTitle.isEmpty()) values.put(ScraperStore.Show.ORIGINAL_TITLE, mOriginalTitle);
+            if (!mSpokenLanguages.isEmpty()) values.put(ScraperStore.Show.SPOKEN_LANGUAGES, mSpokenLanguages);
             values.put(ScraperStore.Show.TITLE_LANGUAGE, mTitleLanguage);
             values.put(ScraperStore.Show.SORT_NAME, com.archos.mediascraper.preprocess.SortTitleUtils.extractSortTitle(finalTitle, mTitleLanguage));
 
@@ -827,7 +827,7 @@ public class ShowTags extends VideoTags {
                                 newStringIsBetter(storedImdb, mImdbId) ||
                                 newLongIsBetter(storedOnlineId, mOnlineId) ||
                                 newStringIsBetter(storedPlot, mPlot) ||
-                                newStringIsBetter(storedOriginalLanguage, mOriginalLanguage) ||
+                                (!"und".equals(mOriginalLanguage) && newStringIsBetter(storedOriginalLanguage, mOriginalLanguage)) ||
                                 newStringIsBetter(storedOriginalTitle, mOriginalTitle) ||
                                 newStringIsBetter(storedSpokenLanguages, mSpokenLanguages) ||
                                 newStringIsBetter(storedTitleLanguage, mTitleLanguage) ||

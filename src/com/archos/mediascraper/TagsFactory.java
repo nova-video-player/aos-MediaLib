@@ -664,6 +664,14 @@ public class TagsFactory {
         return new ArrayList<MovieTags>(tags.values());
     }
 
+    private static void readOriginalShowMetadata(Cursor cursor, ShowTags show) {
+        show.setOriginalLanguage(getStringCol(cursor, ScraperStore.Show.ORIGINAL_LANGUAGE));
+        show.setOriginalTitle(getStringCol(cursor, ScraperStore.Show.ORIGINAL_TITLE));
+        String spokenLanguages = getStringCol(cursor, ScraperStore.Show.SPOKEN_LANGUAGES);
+        show.setSpokenLanguages(spokenLanguages == null || spokenLanguages.isEmpty() ? null :
+                java.util.Arrays.asList(spokenLanguages.split(",")));
+    }
+
     public static List<ShowTags> buildShowFromCursor(Cursor cur) {
         Hashtable<Long, ShowTags> tags = new Hashtable<Long, ShowTags>();
         if(DBG) Log.d(TAG, "Building ShowTags from Cursor");
@@ -674,9 +682,6 @@ public class TagsFactory {
             String name = getStringCol(cur, ScraperStore.Show.NAME);
             float rating = getFloatCol(cur, ScraperStore.Show.RATING);
             long premiered = getLongCol(cur, ScraperStore.Show.PREMIERED);
-            String originalLanguage = getStringCol(cur, ScraperStore.Show.ORIGINAL_LANGUAGE);
-            String originalTitle = getStringCol(cur, ScraperStore.Show.ORIGINAL_TITLE);
-            String spokenLanguages = getStringCol(cur, ScraperStore.Show.SPOKEN_LANGUAGES);
             String titleLanguage = getStringCol(cur, ScraperStore.Show.TITLE_LANGUAGE);
             int lastAirDateCol = cur.getColumnIndex(ScraperStore.Show.LAST_AIR_DATE);
             Date lastAirDate = lastAirDateCol < 0 || cur.isNull(lastAirDateCol) ? null : new Date(cur.getLong(lastAirDateCol));
@@ -704,13 +709,10 @@ public class TagsFactory {
                 tag.setRating(rating);
             if(premiered >= 0)
                 tag.setPremiered(premiered);
-            tag.setOriginalLanguage(originalLanguage);
+            readOriginalShowMetadata(cur, tag);
             tag.setTitleLanguage(titleLanguage);
             tag.setLastAirDate(lastAirDate);
             tag.setStatus(status);
-            tag.setOriginalTitle(originalTitle);
-            tag.setSpokenLanguages(spokenLanguages == null || spokenLanguages.isEmpty() ? null :
-                    java.util.Arrays.asList(spokenLanguages.split(",")));
             tag.setPlot(plot);
 
             if(cover != null)
@@ -1077,53 +1079,40 @@ public class TagsFactory {
         return result;
     }
 
+    private static final String[] SHOW_PROJECTION = {
+            ScraperStore.Show.NAME,
+            ScraperStore.Show.PREMIERED,
+            ScraperStore.Show.RATING,
+            ScraperStore.Show.CONTENT_RATING,
+            ScraperStore.Show.PLOT,
+            ScraperStore.Show.ONLINE_ID,
+            ScraperStore.Show.IMDB_ID,
+            ScraperStore.Show.POSTER_ID,
+            ScraperStore.Show.BACKDROP_ID,
+            ScraperStore.Show.ID,
+            ScraperStore.Show.COVER,
+            ScraperStore.Show.BACKDROP,
+            ScraperStore.Show.TITLE_LANGUAGE,
+            ScraperStore.Show.GENRE_IDS,
+            ScraperStore.Show.LAST_AIR_DATE,
+            ScraperStore.Show.STATUS,
+            ScraperStore.Show.ORIGINAL_LANGUAGE,
+            ScraperStore.Show.ORIGINAL_TITLE,
+            ScraperStore.Show.SPOKEN_LANGUAGES,
+    };
+
     public static ShowTags buildShowTags(Context context, long showId) {
-        ContentResolver cr = context.getContentResolver();
-        Cursor c = cr.query(
+        Cursor c = context.getContentResolver().query(
                 ContentUris.withAppendedId(ScraperStore.Show.URI.ID, showId),
-                new String[] {
-                        ScraperStore.Show.NAME,                 // 0
-                        ScraperStore.Show.PREMIERED,            // 1
-                        ScraperStore.Show.RATING,               // 2
-                        ScraperStore.Show.CONTENT_RATING,       // 3
-                        ScraperStore.Show.PLOT,                 // 4
-                        ScraperStore.Show.ONLINE_ID,            // 5
-                        ScraperStore.Show.IMDB_ID,              // 6
-                        ScraperStore.Show.POSTER_ID,            // 7
-                        ScraperStore.Show.BACKDROP_ID,          // 8
-                        ScraperStore.Show.COVER,                // 9
-                        ScraperStore.Show.BACKDROP,             // 10
-                        ScraperStore.Show.LAST_AIR_DATE,
-                        ScraperStore.Show.STATUS,
-                }, null, null, null);
+                SHOW_PROJECTION, null, null, null);
         return buildShowTagsFromCursor(context, c, showId);
     }
 
     public static ShowTags buildShowTagsOnlineId(Context context, long onlineId) {
-        long showId = -1;
-        ContentResolver cr = context.getContentResolver();
-        Cursor c = cr.query(
+        Cursor c = context.getContentResolver().query(
                 ContentUris.withAppendedId(ScraperStore.Show.URI.ONLINE_ID, onlineId),
-                new String[] {
-                        ScraperStore.Show.NAME,                 // 0
-                        ScraperStore.Show.PREMIERED,            // 1
-                        ScraperStore.Show.RATING,               // 2
-                        ScraperStore.Show.CONTENT_RATING,       // 3
-                        ScraperStore.Show.PLOT,                 // 4
-                        ScraperStore.Show.ONLINE_ID,            // 5
-                        ScraperStore.Show.IMDB_ID,              // 6
-                        ScraperStore.Show.POSTER_ID,            // 7
-                        ScraperStore.Show.BACKDROP_ID,          // 8
-                        ScraperStore.Show.ID,                   // 9
-                        ScraperStore.Show.COVER,                // 10
-                        ScraperStore.Show.BACKDROP,             // 11
-                        ScraperStore.Show.TITLE_LANGUAGE,
-                        ScraperStore.Show.GENRE_IDS,
-                        ScraperStore.Show.LAST_AIR_DATE,
-                        ScraperStore.Show.STATUS,
-                }, null, null, null);
-        if (c != null && c.moveToFirst())
-            showId = c.getLong(9);
+                SHOW_PROJECTION, null, null, null);
+        long showId = c != null && c.moveToFirst() ? c.getLong(c.getColumnIndexOrThrow(ScraperStore.Show.ID)) : -1;
         return buildShowTagsFromCursor(context, c, showId);
     }
 
@@ -1144,6 +1133,7 @@ public class TagsFactory {
                 showTags.setPlot(c.getString(4));
                 showTags.setOnlineId(c.getLong(5));
                 showTags.setImdbId(c.getString(6));
+                readOriginalShowMetadata(c, showTags);
                 int titleLanguage = c.getColumnIndex(ScraperStore.Show.TITLE_LANGUAGE);
                 if (titleLanguage >= 0) showTags.setTitleLanguage(c.getString(titleLanguage));
                 int genreIds = c.getColumnIndex(ScraperStore.Show.GENRE_IDS);

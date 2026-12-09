@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.database.DatabaseUtils;
 import android.os.Bundle;
 
 import com.archos.environment.ArchosUtils;
@@ -106,6 +107,7 @@ public class ManualShowRefreshTest {
 
             ShowTags saved = TagsFactory.buildShowTagsOnlineId(app, 1838);
             assertEquals("Series " + revision, saved.getPlot());
+            assertOriginalMetadata(saved);
             assertEquals("fr", saved.getTitleLanguage());
             assertEquals("18", saved.getGenreIds());
             assertEquals(initial.getDefaultPoster().getLargeUrl(), saved.getDefaultPoster().getLargeUrl());
@@ -119,6 +121,49 @@ public class ManualShowRefreshTest {
         }
         assertEquals(3, showRequests);
         assertEquals(3, seasonRequests);
+    }
+
+    @Test
+    public void episodeSavePreservesOriginalMetadataOnKnownShow() {
+        VideoDb.get(app).beginTransaction();
+        try {
+            initial.setOriginalLanguage("en");
+            initial.setOriginalTitle("Original series title");
+            initial.setSpokenLanguages(java.util.Arrays.asList("en", "fr"));
+            initial.save(app, 0);
+
+            ShowTags rebuilt = TagsFactory.buildShowTagsOnlineId(app, 1838);
+            assertOriginalMetadata(rebuilt);
+            VideoDb.get(app).execSQL("INSERT INTO files(_id,remote_id,_data,title,media_type,volume_hidden) "
+                    + "VALUES(2,2,'smb://test/Example.S01E02.mkv','Second episode',3,0)");
+            EpisodeTags episode = new EpisodeTags();
+            episode.setTitle("Second episode");
+            episode.setSeason(1);
+            episode.setEpisode(2);
+            episode.setShowTags(rebuilt);
+            assertTrue(episode.save(app, 2) > 0);
+            assertOriginalMetadata(TagsFactory.buildShowTags(app, showId));
+
+            ShowTags partial = new ShowTags();
+            partial.setOnlineId(1838);
+            partial.setTitle("Example");
+            partial.setPlot("Updated plot");
+            assertEquals(showId, partial.save(app, 0));
+            ShowTags updated = TagsFactory.buildShowTags(app, showId);
+            assertEquals("Updated plot", updated.getPlot());
+            assertOriginalMetadata(updated);
+            assertEquals("en", DatabaseUtils.stringForQuery(VideoDb.get(app),
+                    "SELECT scraper_original_language FROM video WHERE _data=?",
+                    new String[] { "smb://test/Example.S01E02.mkv" }));
+        } finally {
+            VideoDb.get(app).endTransaction();
+        }
+    }
+
+    private static void assertOriginalMetadata(ShowTags show) {
+        assertEquals("en", show.getOriginalLanguage());
+        assertEquals("Original series title", show.getOriginalTitle());
+        assertEquals("en,fr", show.getSpokenLanguages());
     }
 
     @Test
@@ -196,7 +241,8 @@ public class ManualShowRefreshTest {
                     int status = 200;
                     if (path.endsWith("/tv/1838")) {
                         showRequests++;
-                        json = "{\"id\":1838,\"name\":\"Example\",\"original_name\":\"Example\","
+                        json = "{\"id\":1838,\"name\":\"Example\",\"original_name\":\"Original series title\",\"original_language\":\"en\","
+                                + "\"spoken_languages\":[{\"iso_639_1\":\"en\"},{\"iso_639_1\":\"fr\"}],"
                                 + "\"overview\":\"Series " + revision + "\",\"vote_average\":5,"
                                 + "\"genres\":[],\"networks\":[],\"external_ids\":{},\"number_of_seasons\":1,"
                                 + "\"seasons\":[{\"season_number\":1,\"poster_path\":\"/season.jpg\"}"
