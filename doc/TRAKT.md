@@ -46,6 +46,14 @@ The regression tests in `TraktTokenRefreshTest` exercise both refresh callers wi
 3. **Video Events** - Sync after marking videos watched/unwatched
 4. **Manual Sync** - User-initiated full synchronization
 
+### Manual recovery from Settings
+
+**Force re-upload** restores watched titles and eligible bookmarks from the local library to the signed-in account. It checks which titles already have history on Trakt so retrying the operation does not create an extra viewing. A pending explicit unmark is sent only for that title.
+
+**Force re-import** reads all pages of movie and episode history and playback, even when Trakt reports no new activity. It applies matching entries to each local file using that file’s duration and credits boundary. A newer remote pause can represent a rewatch of a watched title. A bookmark with an unknown local duration waits for the file scan.
+
+Both buttons run once in the selected direction and work independently of automatic resume sync. An empty source leaves unrelated destination entries intact. An interrupted transfer can be retried from Settings.
+
 ### Auto-Scrape Trakt Triggers
 `AutoScrapeService` is the coalescing point for Trakt work after automatic scraping or full re-scraping. It tracks scrape lifecycle with `LoaderUtils.setScrapeInProgress(true/false)` and tracks remaining work with `sTotalNumberOfFilesRemainingToProcess`.
 

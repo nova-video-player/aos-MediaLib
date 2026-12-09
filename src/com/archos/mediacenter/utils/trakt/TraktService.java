@@ -124,8 +124,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     private static final String INTENT_ACTION_FORCE_PUSH = "archos.mediacenter.utils.trakt.action.FORCE_PUSH";
     private static final String INTENT_ACTION_FORCE_PULL = "archos.mediacenter.utils.trakt.action.FORCE_PULL";
 
-    private boolean mForcePush = false;
-    private boolean mForcePull = false;
     /** Count of resume-point downloads skipped in the current sync session due to unknown duration. */
     private int mSyncSkippedNoDuration = 0;
 
@@ -166,6 +164,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     /** Outcome of the last background sync: 0=success, 1=network error, 2=auth error, 3=account locked. */
     public static final String PREFERENCE_TRAKT_LAST_SYNC_STATUS = "trakt_last_sync_status";
     public static final int SYNC_STATUS_SUCCESS = 0;
+    public static final int SYNC_STATUS_ERROR = 4;
     public static final int SYNC_STATUS_ERROR_NETWORK = 1;
     public static final int SYNC_STATUS_ERROR_AUTH = 2;
     public static final int SYNC_STATUS_ERROR_ACCOUNT_LOCKED = 3;
@@ -219,7 +218,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 mTrakt = Trakt.currentLogin(mContext, mTrakt);
 
                 if (mTrakt != null) {
-                if (action.equals(INTENT_ACTION_WATCHING)) {
+                    if (action.equals(INTENT_ACTION_WATCHING)) {
                         final float progress = intent.getFloatExtra("progress", -1);
                         if (log.isDebugEnabled()) log.debug("postWatching progress={}", progress);
                         if (videoInfo == null && videoID >= 0)
@@ -282,21 +281,9 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         int flag = intent.getIntExtra("flag_sync", 0);
                         result = sync(flag);
                         // trakt_last_sync and sync status are written by handleSyncStatus() inside sync()
+                    } else if (action.equals(INTENT_ACTION_FORCE_PUSH) || action.equals(INTENT_ACTION_FORCE_PULL)) {
+                        result = manualSync(action.equals(INTENT_ACTION_FORCE_PUSH), intent.getStringExtra("account"));
                     }
-                }
-                else if (action.equals(INTENT_ACTION_FORCE_PUSH)) {
-                    if (log.isDebugEnabled()) log.debug("INTENT_ACTION_FORCE_PUSH received");
-                    mForcePush = true;
-                    mForcePull = false;
-                    sync(FLAG_SYNC_NOW);
-                    mForcePush = false;
-                }
-                else if (action.equals(INTENT_ACTION_FORCE_PULL)) {
-                    if (log.isDebugEnabled()) log.debug("INTENT_ACTION_FORCE_PULL received");
-                    mForcePull = true;
-                    mForcePush = false;
-                    sync(FLAG_SYNC_NOW);
-                    mForcePull = false;
                 }
                 // action that can be run with a null mTrakt
                 if (action.equals(INTENT_ACTION_WIPE)) {
@@ -306,7 +293,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 }
 
                 if (result == null)
-                    result = Trakt.Result.getError();
+                    result = mTrakt == null ? Trakt.Result.get(Status.ERROR_AUTH) : Trakt.Result.getError();
                 if (traktAction != null && videoInfo != null) {
                     final Status status = result.status;
                     if (log.isDebugEnabled()) log.debug("markAs: Trakt.Status: {}, scrapeStatus: {}", status, videoInfo.scrapeStatus);
@@ -784,12 +771,17 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     }
 
     static Status uploadPlaybackWatches(ContentResolver resolver, Trakt trakt, String account) {
+        return uploadPlaybackWatches(resolver, trakt, account, false);
+    }
+
+    static Status uploadPlaybackWatches(ContentResolver resolver, Trakt trakt, String account, boolean manual) {
         if (account == null) return Status.SUCCESS;
         long now = System.currentTimeMillis() / 1000L;
         Status failure = Status.SUCCESS;
         try (Cursor c = resolver.query(PlaybackWatched.PENDING,
                 new String[]{"session", "tmdb_id", "episode", "watched_at", "attempted"},
-                "account=? AND retry_after<=?", new String[]{account, Long.toString(now)}, "watched_at, session")) {
+                manual ? "account=?" : "account=? AND retry_after<=?",
+                manual ? new String[]{account} : new String[]{account, Long.toString(now)}, "watched_at, session")) {
             while (c != null && c.moveToNext()) {
                 String[] key = {c.getString(0), account};
                 VideoDbInfo item = new VideoDbInfo();
@@ -1014,13 +1006,16 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
 
 
-    private static void updateFromRemote(ContentResolver resolver, VideoDbInfo original, ContentValues values) {
+    static void updateFromRemote(ContentResolver resolver, VideoDbInfo original, ContentValues values) {
         // Selection arguments are strings; COALESCE has no column affinity to convert them.
         resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values,
                 "_id=? AND watch_revision=? AND COALESCE(Archos_lastTimePlayed,0)=CAST(? AS INTEGER)"
-                        + " AND COALESCE(bookmark,0)=CAST(? AS INTEGER)",
+                        + " AND COALESCE(bookmark,0)=CAST(? AS INTEGER)"
+                        + " AND COALESCE(Archos_traktSeen,0)=CAST(? AS INTEGER)"
+                        + " AND COALESCE(Archos_traktResume,0)=CAST(? AS INTEGER)",
                 new String[]{Long.toString(original.id), Long.toString(original.watchRevision),
-                        Long.toString(original.lastTimePlayed), Integer.toString(original.resume)});
+                        Long.toString(original.lastTimePlayed), Integer.toString(original.resume),
+                        Integer.toString(original.traktSeen), Integer.toString(original.traktResume)});
     }
 
     private static void importLibraryMark(ContentResolver cr, String library, String selection) {
@@ -1345,9 +1340,13 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
     }
 
     private Trakt.Result handleSyncStatus(Status status, int flag, String details) {
+        return handleSyncStatus(status, flag, details, false);
+    }
+
+    private Trakt.Result handleSyncStatus(Status status, int flag, String details, boolean manual) {
         switch (status) {
             case ERROR_NETWORK:
-                Trakt.setFlagSyncPreference(mPreferences, flag);
+                if (!manual) Trakt.setFlagSyncPreference(mPreferences, flag);
                 String errorMessage = getString(R.string.trakt_toast_syncing_error);
                 //try to be more precise
                 if(details!=null)
@@ -1369,8 +1368,12 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             case ERROR_AUTH:
                 log.warn("Trakt sync aborted due to authentication failure: {}", details);
                 // Don't set flag for retry since auth is failed
-                Trakt.setFlagSyncPreference(mPreferences, 0);
+                if (!manual) Trakt.setFlagSyncPreference(mPreferences, 0);
                 mPreferences.edit().putInt(PREFERENCE_TRAKT_LAST_SYNC_STATUS, SYNC_STATUS_ERROR_AUTH).apply();
+                break;
+            case ERROR:
+                mPreferences.edit().putInt(PREFERENCE_TRAKT_LAST_SYNC_STATUS, SYNC_STATUS_ERROR).apply();
+                if (!manual) Trakt.setFlagSyncPreference(mPreferences, 0);
                 break;
             case SUCCESS:
                 if ((flag & FLAG_SYNC_TO_TRAKT_WATCHED) != 0 || (flag & FLAG_SYNC_TO_DB_WATCHED) != 0) {
@@ -1386,10 +1389,18 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         .putInt(PREFERENCE_TRAKT_SKIPPED_NO_DURATION, mSyncSkippedNoDuration)
                         .apply();
             default:
-                // SUCCESS go here too
-                Trakt.setFlagSyncPreference(mPreferences, 0);
+                if (!manual) Trakt.setFlagSyncPreference(mPreferences, 0);
         }
         return Trakt.Result.get(status);
+    }
+
+    private Trakt.Result manualSync(boolean upload, String account) {
+        if (account == null || !account.equals(Trakt.playbackAccount(mPreferences))) return Trakt.Result.get(Status.ERROR_AUTH);
+        TraktManualSync transfer = new TraktManualSync(getContentResolver(), mPreferences, mTrakt, account);
+        Status status = mNetworkState.isConnected() ? transfer.run(upload) : Status.ERROR_NETWORK;
+        if (!account.equals(Trakt.playbackAccount(mPreferences))) return Trakt.Result.get(Status.ERROR_AUTH);
+        mSyncSkippedNoDuration = transfer.skippedDuration;
+        return handleSyncStatus(status, 0, upload ? "force re-upload" : "force re-import", true);
     }
 
     private Trakt.Result sync(int flag) {
@@ -1421,15 +1432,6 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         // Disable collection sync (to avoid hitting Trakt library limits)
         flag &= ~FLAG_SYNC_TO_DB_COLLECTION;
         flag &= ~FLAG_SYNC_TO_TRAKT_COLLECTION;
-
-        if (mForcePush) {
-            if (log.isDebugEnabled()) log.debug("sync: force push requested");
-            flag |= FLAG_SYNC_TO_TRAKT_WATCHED | FLAG_SYNC_MOVIES | FLAG_SYNC_SHOWS;
-        }
-        if (mForcePull) {
-            if (log.isDebugEnabled()) log.debug("sync: force pull requested");
-            flag |= FLAG_SYNC_TO_DB_WATCHED | FLAG_SYNC_MOVIES | FLAG_SYNC_SHOWS | FLAG_SYNC_PROGRESS;
-        }
 
         Trakt.Status playbackStatus = uploadPlaybackWatches();
         if (playbackStatus == Status.ERROR_AUTH || playbackStatus == Status.ERROR_ACCOUNT_LOCKED)
@@ -2025,13 +2027,15 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         public void forcePush() {
             if (log.isDebugEnabled()) log.debug("forcePush: send INTENT_ACTION_FORCE_PUSH");
             Intent intent = prepareIntent(INTENT_ACTION_FORCE_PUSH, null, -1, null);
-            startService(intent, true);
+            intent.putExtra("account", Trakt.playbackAccount(PreferenceManager.getDefaultSharedPreferences(mContext)));
+            startService(intent, false);
         }
 
         public void forcePull() {
             if (log.isDebugEnabled()) log.debug("forcePull: send INTENT_ACTION_FORCE_PULL");
             Intent intent = prepareIntent(INTENT_ACTION_FORCE_PULL, null, -1, null);
-            startService(intent, true);
+            intent.putExtra("account", Trakt.playbackAccount(PreferenceManager.getDefaultSharedPreferences(mContext)));
+            startService(intent, false);
         }
     }
 

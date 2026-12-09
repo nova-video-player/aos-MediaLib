@@ -959,37 +959,23 @@ public class Trakt {
         return getPlaybackStatus(0);
     }
 
-    /**
-     * Fetch full playback history (resume points) by paging until exhaustion.
-     * Not used by default sync; provided for manual recovery scenarios.
-     */
     public Result getPlaybackStatusFullHistory() {
-        if (log.isDebugEnabled()) log.debug("getPlaybackStatusFullHistory: fetching full playback history (single wide request)");
-        List<PlaybackResponse> list = exec(mTraktV2.sync().playback(null, null, null, 1000)); // Trakt hard cap
-        if (list == null || list.isEmpty()) {
-            if (log.isDebugEnabled()) log.debug("getPlaybackStatusFullHistory: no playback history");
-            return handleRet(null, mLastExecException != null ? mLastExecException : new Exception(), null, ObjectType.NULL);
-        }
-        if (log.isDebugEnabled()) log.debug("getPlaybackStatusFullHistory: playback history size is {}", list.size());
-        return handleRet(null, null, list, ObjectType.MOVIES);
+        return getAllHistoryPages(page -> mTraktV2.sync().playback(null, null, page, PAGE_LIMIT));
     }
 
-    /**
-     * Fetch full watched history by paging until exhaustion.
-     * Not used by default sync; provided for manual recovery scenarios.
-     */
     public Result getWatchedStatusFullHistory() {
-        if (log.isDebugEnabled()) log.debug("getWatchedStatusFullHistory: fetching full watched history (single wide requests)");
-        List<HistoryEntry> all = new ArrayList<>();
-        List<HistoryEntry> shows = exec(mTraktV2.sync().history(null, 1000, null, null, null));
-        if (shows != null) all.addAll(shows);
-        // If needed, add movies separately; API returns combined history so above is usually enough
-        if (all.isEmpty()) {
-            if (log.isDebugEnabled()) log.debug("getWatchedStatusFullHistory: no watched history");
-            return handleRet(null, mLastExecException != null ? mLastExecException : new Exception(), null, ObjectType.NULL);
+        return getAllHistoryPages(page -> mTraktV2.sync().history(page, PAGE_LIMIT, null, null, null));
+    }
+
+    private <T> Result getAllHistoryPages(java.util.function.IntFunction<retrofit2.Call<List<T>>> request) {
+        List<T> entries = new ArrayList<>();
+        for (int page = 1; ; page++) {
+            List<T> batch = exec(request.apply(page));
+            if (batch == null)
+                return handleRet(null, mLastExecException, null, ObjectType.NULL);
+            if (batch.isEmpty()) return handleRet(null, null, entries, ObjectType.MOVIES);
+            entries.addAll(batch);
         }
-        if (log.isDebugEnabled()) log.debug("getWatchedStatusFullHistory: watched history size is {}", all.size());
-        return handleRet(null, null, all, ObjectType.MOVIES);
     }
 
     public Result getWatchedStatus() {
@@ -1048,7 +1034,7 @@ public class Trakt {
                         return null; // Handle 404 error specifically
                     } else if (res.code() == 423) {
                         log.error("exec request error: account locked (423) - no retry");
-                        return null; // Trakt account is locked
+                        throw new AccountLockedError();
                     } else {
                         throw new Exception(res.errorBody().toString());
                 }
@@ -1057,7 +1043,7 @@ public class Trakt {
         } catch (SessionChangedException e) {
             mLastExecException = new AuthentificationError();
             return null;
-        } catch(AuthentificationError e) {
+        } catch (AuthentificationError | AccountLockedError e) {
             mLastExecException = e;
             return null;
         } catch(Exception e) {
