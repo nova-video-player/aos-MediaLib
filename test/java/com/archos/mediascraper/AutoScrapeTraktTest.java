@@ -31,6 +31,10 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -43,11 +47,13 @@ import static org.robolectric.util.ReflectionHelpers.setStaticField;
         AutoScrapeTraktTest.ConnectedNetwork.class, AutoScrapeTraktTest.TestNfo.class,
         AutoScrapeTraktTest.TestScraper.class})
 public class AutoScrapeTraktTest {
+    private static final List<String> lookups = new ArrayList<>();
     private Application app;
     private AutoScrapeService service;
     private SQLiteDatabase db;
 
     @Before public void setUp() {
+        lookups.clear();
         app = RuntimeEnvironment.getApplication();
         ArchosUtils.setGlobalContext(app);
         setStaticField(VideoDb.class, "instance", null);
@@ -83,6 +89,36 @@ public class AutoScrapeTraktTest {
         assertSynced(1);
     }
 
+    @Test public void alreadyAttemptedMissDoesNotRestartIncrementalScan() throws Exception {
+        addFile(71, "Missing");
+        // Keep this row eligible even after the scraper tries to mark it as not found.
+        db.execSQL("CREATE TEMP TRIGGER keep_pending BEFORE UPDATE OF ArchosMediaScraper_id ON files "
+                + "WHEN OLD._id=71 AND NEW.ArchosMediaScraper_id=-2 BEGIN SELECT RAISE(IGNORE); END");
+        runScrape();
+        assertEquals(0, DatabaseUtils.longForQuery(db, "SELECT ArchosMediaScraper_id FROM files WHERE _id=71", null));
+        assertEquals(Collections.singletonList("Missing.mkv"), lookups);
+        assertNull(shadowOf(app).getNextStartedService());
+    }
+
+    @Test public void failedSaveRetriesOnlyTheFailedFileAndStopsAtFourRounds() throws Exception {
+        addFile(71, "First");
+        addFile(72, "Unsaved");
+        runScrape();
+        assertEquals(Arrays.asList("First.mkv", "Unsaved.mkv", "Unsaved.mkv", "Unsaved.mkv", "Unsaved.mkv"), lookups);
+        assertSynced(1);
+    }
+
+    @Test public void missingFileIsRetriedOnceOnlyOnExplicitRescrape() throws Exception {
+        addFile(71, "Missing");
+        runScrape();
+        runScrape();
+        assertEquals(Collections.singletonList("Missing.mkv"), lookups);
+        service.startScraping(true, true);
+        awaitWorker();
+        assertEquals(Arrays.asList("Missing.mkv", "Missing.mkv"), lookups);
+        assertNull(shadowOf(app).getNextStartedService());
+    }
+
     private void addFile(int id, String title) {
         db.execSQL("INSERT INTO files(_id,remote_id,_data,title,media_type,volume_hidden) VALUES(?,?,?,?,3,0)",
                 new Object[]{id, id, "smb://test/share/" + title + ".mkv", title});
@@ -90,6 +126,10 @@ public class AutoScrapeTraktTest {
 
     private void runScrape() throws InterruptedException {
         service.startScraping(false, false);
+        awaitWorker();
+    }
+
+    private void awaitWorker() throws InterruptedException {
         AtomicReference<Thread> owner = getStaticField(AutoScrapeService.class, "sScrapeWorker");
         Thread worker = owner.get();
         if (worker != null) {
@@ -133,9 +173,20 @@ public class AutoScrapeTraktTest {
     public static class TestScraper {
         @Implementation protected ScrapeDetailResult getAutoDetails(SearchInfo info) {
             String name = info.getOriginalUri().getLastPathSegment();
+            lookups.add(name);
             assertNotEquals("Sidecar.mkv", name);
             if ("Interrupt.mkv".equals(name)) Thread.currentThread().interrupt();
-            return new ScrapeDetailResult(movie(name), true, null, ScrapeStatus.OKAY, null);
+            if ("Missing.mkv".equals(name)) {
+                return new ScrapeDetailResult(null, true, null, ScrapeStatus.NOT_FOUND, null);
+            }
+            MovieTags tags = movie(name);
+            if ("Unsaved.mkv".equals(name)) {
+                tags = new MovieTags() {
+                    @Override public long save(Context context, long videoId) { return -1; }
+                };
+                tags.setTitle(name);
+            }
+            return new ScrapeDetailResult(tags, true, null, ScrapeStatus.OKAY, null);
         }
     }
 }

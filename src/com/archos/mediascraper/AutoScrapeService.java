@@ -1181,7 +1181,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             // cannot be identified; restarting causes an infinite loop.
                             if (!pendingPersistenceRetryIds.isEmpty()) {
                                 restartOnNextRound = true;
-                            } else if (persistenceRetryRound || scrapStatusParam == PARAM_SCRAPED_NOT_FOUND
+                            } else if (numberOfRows == 0 || persistenceRetryRound || scrapStatusParam == PARAM_SCRAPED_NOT_FOUND
                                     || scrapStatusParam == PARAM_NOT_SCRAPED_AND_RETRY) {
                                 restartOnNextRound = false;
                             } else {
