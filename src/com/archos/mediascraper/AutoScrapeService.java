@@ -657,6 +657,17 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
         appContext.getContentResolver().registerContentObserver(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, false, new ContentObserver(null) {
             @Override
             public void onChange(boolean selfChange) {
+                // Android can deliver this notification on a Binder thread under the system UID.
+                // Use Nova's identity to query its private provider and start the scraper.
+                long token = Binder.clearCallingIdentity();
+                try {
+                    onVideoLibraryChanged();
+                } finally {
+                    Binder.restoreCallingIdentity(token);
+                }
+            }
+
+            private void onVideoLibraryChanged() {
                 // Check if auto scraping is enabled and the app is in the foreground (or forced after network scan)
                 if (PreferenceManager.getDefaultSharedPreferences(appContext).getBoolean(KEY_ENABLE_AUTO_SCRAP, true) && (isForeground || isForceAfterNetworkScan)) {
                     // Check if a scraping operation is already in progress
