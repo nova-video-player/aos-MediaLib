@@ -275,6 +275,7 @@ public class ArchosMediaFile {
         addFileType("IDX", FILE_TYPE_IDX, "text/plain");
         addFileType("SUB", FILE_TYPE_SUB, "text/plain");
         addFileType("SMI", FILE_TYPE_SMI, "text/plain");
+        addFileType("SAMI", FILE_TYPE_SMI, "text/plain");
         addFileType("SSA", FILE_TYPE_SSA, "text/plain");
         addFileType("ASS", FILE_TYPE_ASS, "text/plain");
         addFileType("MPL", FILE_TYPE_MPL, "text/plain");
