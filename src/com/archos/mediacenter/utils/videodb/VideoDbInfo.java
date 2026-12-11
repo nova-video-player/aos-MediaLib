@@ -29,6 +29,7 @@ import com.archos.filecorelibrary.FileUtils;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediascraper.BaseTags;
 import com.archos.mediascraper.EpisodeTags;
+import com.archos.mediascraper.MovieTags;
 import com.archos.mediascraper.ScrapeDetailResult;
 import com.archos.mediascraper.ScrapeStatus;
 import com.archos.mediascraper.ShowTags;
@@ -104,6 +105,7 @@ public class VideoDbInfo implements Parcelable {
     public int videoStereo = -1;
     public int videoDefinition = -1;
     public int scraperCollectionID = -1;
+    public int scraperMovieYear = -1;
 
     public static final Uri URI = VideoStore.Video.Media.EXTERNAL_CONTENT_URI;
     public static final String SELECTION_ID = BaseColumns._ID + "=?";
@@ -149,6 +151,7 @@ public class VideoDbInfo implements Parcelable {
             VideoStore.Video.VideoColumns.RESUME_ACCOUNT,
             VideoStore.Video.VideoColumns.PROVIDER_CREDITS_MS,
             VideoStore.Video.VideoColumns.PROVIDER_DURATION_MS,
+            VideoStore.Video.VideoColumns.SCRAPER_M_YEAR,
     };
 
     public static final int IDX_ID =                     0;
@@ -189,6 +192,7 @@ public class VideoDbInfo implements Parcelable {
     private static final int IDX_RESUME_ACCOUNT = 35;
     private static final int IDX_PROVIDER_CREDITS_MS = 36;
     private static final int IDX_PROVIDER_DURATION_MS = 37;
+    private static final int IDX_SCRAPER_M_YEAR = 38;
 
     public static VideoDbInfo fromId(ContentResolver cr, long id) {
         if (id >= 0) {
@@ -292,6 +296,7 @@ public class VideoDbInfo implements Parcelable {
             result.scraperOriginalLanguage = c.getString(IDX_SCRAPER_ORIGINAL_LANGUAGE);
             result.scraperTitleLanguage = c.getString(IDX_SCRAPER_TITLE_LANGUAGE);
             result.scraperCollectionID = c.getInt(IDX_SCRAPER_M_COLLECTION_ID);
+            result.scraperMovieYear = c.getInt(IDX_SCRAPER_M_YEAR);
         }
         return result;
     }
@@ -320,6 +325,9 @@ public class VideoDbInfo implements Parcelable {
                     scraperEpisodeId = String.valueOf(etags.getOnlineId());
                 } else {
                     scraperMovieId = String.valueOf(result.tag.getOnlineId());
+                    if (result.tag instanceof MovieTags) {
+                        scraperMovieYear = ((MovieTags) result.tag).getYear();
+                    }
                 }
             }
         }
@@ -405,6 +413,7 @@ public class VideoDbInfo implements Parcelable {
         videoStereo = another.videoStereo;
         videoDefinition = another.videoDefinition;
         scraperCollectionID = another.scraperCollectionID;
+        scraperMovieYear = another.scraperMovieYear;
         scraperOriginalLanguage = another.scraperOriginalLanguage;
         scraperTitleLanguage = another.scraperTitleLanguage;
         creditsStartMs = another.creditsStartMs;
@@ -460,6 +469,7 @@ public class VideoDbInfo implements Parcelable {
         watchSession = in.readString();
         watchRevision = in.readLong();
         resumeAccount = in.readString();
+        scraperMovieYear = in.readInt();
     }
 
     @Override
@@ -507,6 +517,7 @@ public class VideoDbInfo implements Parcelable {
         dest.writeString(watchSession);
         dest.writeLong(watchRevision);
         dest.writeString(resumeAccount);
+        dest.writeInt(scraperMovieYear);
     }
 
     public static final Parcelable.Creator<VideoDbInfo> CREATOR = new Parcelable.Creator<VideoDbInfo>() {
