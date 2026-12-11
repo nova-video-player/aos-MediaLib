@@ -158,21 +158,27 @@ The scraper uses a right-to-left (backwards) scan to find the most likely releas
 - **Hard Break**: As soon as the backwards loop finds a valid year, it **stops** searching further left. This provides stability and protects title prefixes.
 
 ### 3.2 Extraction Heuristics (Sequential)
-1. **Parentheses Year `(YYYY)`**: 
-   - *Status:* **Confident**. 
-   - *Action:* Strip from name.
-2. **Backwards Scan ("Anywhere" Year)**:
-   - Perform backwards regex scan for isolated 4-digit numbers.
-   - On the first valid match found:
-     - Calculate the **Cut Index** (characters remaining to the left of the year).
-     - **If Cut Index == 0** (Year at start, e.g., `2001 A Space Odyssey`):
-       - Identify year but **DO NOT STRIP** from the title.
-       - Set `yearAtStart = true`.
-     - **If Cut Index > 0 AND Remainder is < 2 characters** (e.g., `1984.mkv`):
-       - **Ignore the year**. Keep it in the title.
-     - **If Cut Index > 0 AND Remainder is >= 2 characters** (e.g., `Class of 1999`):
-       - Identify year and **STRIP** from the title.
-       - Set `yearConfident = false`.
+These run in `MovieDefaultMatcher.getMatch()` after leading numbering is removed (Section 8), so a
+1-3 digit collection number such as `101 - ` is gone before the year scan, while a 4-digit number is
+kept and can be read as a year.
+
+1. **Parentheses Year `(YYYY)`** (`parenthesisYearExtractorTitleOnly`):
+   - *Status:* **Confident** (`yearConfident = true`), only if a valid year leaves at least 2 characters of title.
+   - *Action:* The title is the text **before** the parenthesis; everything after it is dropped.
+     The first parenthesized year wins.
+2. **Backwards Scan ("Anywhere" Year)** (`ParseUtils.extractYearAnywhere`), only if step 1 found no year:
+   - Scan right to left for isolated 4-digit numbers and stop at the first **valid** one (Section 3.1).
+   - Let the **Cut Index** be the number of characters left of that year:
+     - **Cut Index >= 2** (year in the middle or at the end, e.g. `Class of 1999`): the title is the text
+       **before** the year, everything after it is dropped. `yearConfident = false`.
+     - **Cut Index == 0** (year at start, e.g. `2001 A Space Odyssey`, `1941 - Soupçons - French.BluRay...`):
+       the year is **stripped** from the cleaned name, which becomes the text **after** it with every run of
+       punctuation and whitespace flattened to one space (` - ` fields are not kept: `1941 - Soupçons - French.BluRay.1080p.x265`
+       gives `Soupçons French BluRay 1080p x265` before the garbage cut). `yearAtStart = true`,
+       `yearConfident = false`. If that remainder is shorter than 2 characters (e.g. `1984.mkv`), the year
+       is ignored and the title keeps the number (`1984`).
+     - **Cut Index == 1**: the year is ignored.
+   - The unstripped form stays available as the original name (Section 8) for the Section 4 searches.
 
 ---
 
@@ -191,12 +197,36 @@ The order of search passes depends on the `yearAtStart` flag:
 1. **Pass 1 (Year Priority):** Search **Cleaned Name** (stripped), Year: `1999`.
 2. **Pass 2 (Merge Fallback):** Search **Original Name** (unstripped), Year: `null`.
 
+When the year is confident or absent, `MovieScraper3.getMatches2()` instead tries the cleaned name with
+the year, the cleaned name without it, then the search suggestion (plus unaccented and, for German,
+transliterated variants), stopping as soon as a result exactly matches the cleaned name.
+
 ### 4.2 Unified Scoring (The Re-Rank)
-1. Execute searches for **both** candidates.
-2. Pool all results from both searches into a single list.
-3. For every result, calculate the **Levenshtein Distance** against the `originalName`.
+1. Execute the candidate searches. A pass stops the sequence early when its results contain exactly one
+   title equal to the query it searched (e.g. pass 1 of `2001 A Space Odyssey`), so the second pass
+   runs only for ambiguous or unmatched results.
+2. Pool all results from the searches into a single list.
+3. For every result, calculate the **Levenshtein Distance** between the **cleaned name** and the result's
+   title or original title (the smaller one); a result whose title equals the cleaned name gets distance `0`.
 4. Sort the pool by distance (Ascending). 
    - *Example:* For `Class of 1999`, the year-pass might return *"In a Class of His Own"*, but the title-pass returns *"Class of 1999"*. Sorting by distance ensures the exact title match (distance 0) wins.
+
+There is no upper bound on the distance: when every search returns only unrelated results, the closest
+one is still accepted.
+
+### 4.3 Last-Resort Fallbacks
+Run only when all candidate searches returned nothing:
+
+1. **No-year retry**: if the first candidate had a year filter, search it again without one. In the
+   year-at-start order (Scenario A) the first candidate has no year, so this step does not run.
+2. **Title head** (`getTitleHead`): work on the **raw filename** without its extension (not on the
+   preprocessed name), cut it at the first `:`, else the first `,`, else the first ` - `, and keep the
+   head if it is longer than 2 characters. The head is cleaned (`cleanExtractedTitle`) and searched with
+   the parsed year, then without it. Because the raw filename still carries any leading number or year,
+   the head can be just that: `1941 - Soupçons - French.BluRay.1080p.x265` searches `1941` with year
+   `1941` and accepts whatever 1941 film comes back; `101 - Presenting Senor Zorro` would search `101`.
+3. **Word dropping** (rescan with `aggressiveScan` only): when a search returns nothing and the query has
+   more than 4 words, drop its last word and search again, up to 3 times.
 
 ---
 
@@ -352,8 +382,14 @@ Otherwise the shortcut is skipped and the normal online search and ranking (Sect
 
 ## 8. The Preprocessing Pipeline (Sequence)
 1. **Extension Stripping**: Defensive removal of `.mkv`, `.mp4`.
-2. **Original Name Capture**: Capture title here for re-ranking reference.
-3. **Numbering Stripping**: Remove leading numbers (restricted to **max 3 digits**).
+2. **Original Name Capture**: Capture the name here, before numbering and year removal. It later goes
+   through the same garbage cleanup and is used as the unstripped search query of Section 4.1, so it
+   keeps a leading year (`1941 Soupçons French`) and also a leading collection number.
+3. **Numbering Stripping** (movies only, `removeNumbering` then `removeNumberingDash`): remove leading
+   collection numbers of **1 to 3 digits** followed by a separator, repeatedly: `1. Alien`, `12) Title`,
+   `101 - Presenting Senor Zorro`, `100. Toy Story 3 (2010)`, and `1-Foo` (dash without spaces; not used
+   for TV, where it would clash with `24-s01e01`). Four-digit numbers are kept because they can be years
+   (`1941 - Soupçons...`, Section 3.2) or titles (`1001 Pattes`).
 4. **Year Extraction**: Apply Section 3 heuristics.
 5. **Garbage Cleanup**:
    - Strip brackets `[]`, `{}`, `<>`.
