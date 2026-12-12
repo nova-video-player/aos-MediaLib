@@ -309,6 +309,11 @@ public class MovieScraper3 extends BaseScraper2 {
                 // Important: also strip the year from the head if it's there (e.g. "Star Wars 1977")
                 cleanedHead = com.archos.mediascraper.preprocess.ParseUtils.cleanExtractedTitle(cleanedHead);
 
+                // A last-resort search for a year or collection number can return an unrelated film.
+                if (cleanedHead.matches("[0-9 ]+")) {
+                    return new ScrapeSearchResult(allResults, true, status, reason);
+                }
+
                 if (log.isDebugEnabled()) log.debug("getMatches2: trying title head '{}' (cleaned: '{}')", headName, cleanedHead);
 
                 // Try Head with year first

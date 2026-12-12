@@ -19,9 +19,12 @@ import android.net.Uri;
 import androidx.test.core.app.ApplicationProvider;
 import android.preference.PreferenceManager;
 import com.archos.mediascraper.ScrapeSearchResult;
+import com.archos.mediascraper.ScrapeStatus;
 import com.archos.mediascraper.Scraper;
 import com.archos.mediascraper.SearchResult;
 import com.archos.mediascraper.perf.PerfCacheTmdb;
+import com.archos.mediascraper.themoviedb3.SearchMovie2;
+import com.archos.mediascraper.themoviedb3.SearchMovieResult;
 import com.archos.mediascraper.xml.MovieScraper3;
 import com.archos.mediascraper.xml.ShowScraper4;
 import com.archos.filecorelibrary.FileUtilsQ;
@@ -30,6 +33,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.MockedStatic;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import java.io.BufferedReader;
@@ -38,6 +42,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import static org.junit.Assert.*;
@@ -98,6 +103,32 @@ public class ScraperIntegrationTest {
         Field field = clazz.getDeclaredField(name);
         field.setAccessible(true);
         field.set(null, value);
+    }
+
+    @Test
+    public void skipsNumericFallbackHeadsButSearchesNumericMovieTitles() {
+        List<String> queries = new ArrayList<>();
+        SearchMovieResult missing = new SearchMovieResult();
+        missing.status = ScrapeStatus.NOT_FOUND;
+        try (MockedStatic<SearchMovie2> searches = mockStatic(SearchMovie2.class)) {
+            searches.when(() -> SearchMovie2.search(anyString(), anyString(), nullable(String.class),
+                    anyInt(), any(), anyBoolean())).thenAnswer(call -> {
+                queries.add(call.getArgument(0));
+                return missing;
+            });
+            for (String filename : new String[]{"1941 - Soupçons.mkv", "101 - Presenting Senor Zorro.mkv",
+                    "1942 [group] - Missing Title.mkv", "1984.mkv", "Aliens, le retour.mkv"}) {
+                Uri file = Uri.fromFile(new File("/movies", filename));
+                scraper.getBestMatches(SearchPreprocessor.instance().parseFileBased(file, file), 1);
+            }
+        }
+        assertTrue(queries.contains("Soupçons"));
+        assertTrue(queries.contains("Presenting Senor Zorro"));
+        assertTrue(queries.contains("1984"));
+        assertTrue(queries.contains("Aliens"));
+        assertFalse(queries.contains("1941"));
+        assertFalse(queries.contains("1942"));
+        assertFalse(queries.contains("101"));
     }
 
     @Test

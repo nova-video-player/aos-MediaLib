@@ -222,9 +222,9 @@ Run only when all candidate searches returned nothing:
 2. **Title head** (`getTitleHead`): work on the **raw filename** without its extension (not on the
    preprocessed name), cut it at the first `:`, else the first `,`, else the first ` - `, and keep the
    head if it is longer than 2 characters. The head is cleaned (`cleanExtractedTitle`) and searched with
-   the parsed year, then without it. Because the raw filename still carries any leading number or year,
-   the head can be just that: `1941 - Soupçons - French.BluRay.1080p.x265` searches `1941` with year
-   `1941` and accepts whatever 1941 film comes back; `101 - Presenting Senor Zorro` would search `101`.
+   the parsed year, then without it. Skip this fallback if the cleaned head consists only of digits
+   and spaces, as in `1941 - Soupçons` or `101 - Presenting Senor Zorro`. A full movie title such
+   as `1984` still goes through the normal search.
 3. **Word dropping** (rescan with `aggressiveScan` only): when a search returns nothing and the query has
    more than 4 words, drop its last word and search again, up to 3 times.
 
