@@ -34,3 +34,15 @@ Fantasia 2000.mkv|Fantasia|2000|Fantasia 2000
 # Year-titled films: start with 19 -> excluded from SSEE pattern
 1922 (2017).mkv|1922|2017|1922 2017
 1941 (1979).mkv|1941|1979|1941 1979
+# Known limitation: in "YYYY - Title - French.BluRay", the parsed title keeps "French".
+# These commented rows record the desired titles. A parenthesized release year ends the title explicitly.
+# 1941 - Soupçons - French.BluRay.1080p.x265.mkv|Soupçons|1941|Soupçons 1941
+# 1969 - L'étau - French.BluRay.1080p.x265.mkv|L'étau|1969|L'étau 1969
+Soupçons (1941).French.BluRay.1080p.x265.mkv|Soupçons|1941|Soupçons 1941
+L'étau (1969).French.BluRay.1080p.x265.mkv|L'étau|1969|L'étau 1969
+The.French.Connection.1971.1080p.BluRay.x264.mkv|The French Connection|1971|The French Connection 1971
+French.Kiss.1995.1080p.BluRay.x264.mkv|French Kiss|1995|French Kiss 1995
+La French (2014).mkv|La French|2014|La French 2014
+La.French.2014.1080p.BluRay.x264.mkv|La French|2014|La French 2014
+La.French.1080p.BluRay.x264.mkv|La French|null|La French
+2. Aliens, le retour (1986).mkv|Aliens le retour|1986|Aliens le retour 1986
