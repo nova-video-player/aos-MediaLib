@@ -458,7 +458,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             return;
         } else
             if (log.isDebugEnabled()) log.debug("doImport: read permission : continue import");
-        if (!isForeground) {
+        if (mCleanupCalled || !isForeground) {
             if (log.isDebugEnabled()) log.debug("doImport: import request ignored due to device shutdown.");
             return;
         }
@@ -469,9 +469,12 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             mImporter.doIncrementalImport();
         long end = System.currentTimeMillis();
         if (log.isDebugEnabled()) log.debug("doImport took:{}ms full:{}", (end - start), fullMode);
+        // A stopped worker must not clear a pending remount or start automatic scraping.
+        if (mCleanupCalled) return;
         // perform no longer possible delete_file and vob_insert db callbacks after incr or full import
         // this will also flush delete_files and vob_insert buffer tables
         processDeleteFileAndVobCallback();
+        if (mCleanupCalled) return;
         ImportState.VIDEO.setDirty(false);
         if (log.isDebugEnabled()) log.debug("doImport: not dirty anymore");
         boolean autoScrapeEnabled = com.archos.mediascraper.AutoScrapeService.isEnable(this);
@@ -788,6 +791,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     private void cleanup() {
         if (log.isDebugEnabled()) log.debug("cleanup");
         mCleanupCalled = true;
+        if (mImporter != null) mImporter.interruptImport();
 
         // Remove lifecycle observer to prevent callbacks to destroyed service
         ProcessLifecycleOwner.get().getLifecycle().removeObserver(this);
@@ -804,7 +808,6 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         }
         // Clean up the importer
         if (mImporter != null) {
-            mImporter.interruptImport();
             mImporter.destroy();
         }
         // Unregister the ContentObserver

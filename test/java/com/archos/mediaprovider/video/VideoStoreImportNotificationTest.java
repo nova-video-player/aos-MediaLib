@@ -20,8 +20,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -29,11 +34,17 @@ import static org.mockito.Mockito.when;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.OperationApplicationException;
+import android.content.ServiceConnection;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.IBinder;
 import android.os.Message;
 import android.provider.MediaStore;
 
@@ -41,12 +52,14 @@ import com.archos.medialib.IMediaMetadataRetriever;
 import com.archos.medialib.MediaMetadata;
 import com.archos.mediaprovider.ImportState;
 import com.archos.mediaprovider.MediaRetrieverServiceClient;
+import com.archos.mediaprovider.ThreadGate;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
@@ -54,11 +67,13 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {23, 33})
+@Config(sdk = {Config.OLDEST_SDK, 28, 33})
 public class VideoStoreImportNotificationTest {
     private ServiceController<VideoStoreImportService> controller;
     private VideoStoreImportService service;
@@ -68,14 +83,17 @@ public class VideoStoreImportNotificationTest {
     private NotificationManager notifications;
 
     @Before
-    public void setUp() {
+    public void setUp() throws Exception {
         controller = Robolectric.buildService(VideoStoreImportService.class).create();
         service = controller.get();
         importer = ReflectionHelpers.getField(service, "mImporter");
+        MediaRetrieverServiceClient original = ReflectionHelpers.getField(importer, "mMediaRetrieverServiceClient");
+        original.unbindAndDestroy();
         retriever = mock(MediaRetrieverServiceClient.class);
         ReflectionHelpers.setField(importer, "mMediaRetrieverServiceClient", retriever);
-        ReflectionHelpers.setStaticField(VideoStoreImportImpl.class, "mIsImportInterrupted", false);
         resolver = mock(ContentResolver.class);
+        when(resolver.applyBatch(eq(VideoStore.AUTHORITY), any()))
+                .thenReturn(new ContentProviderResult[]{new ContentProviderResult(1)});
         notifications = (NotificationManager) service.getSystemService(Context.NOTIFICATION_SERVICE);
     }
 
@@ -175,15 +193,150 @@ public class VideoStoreImportNotificationTest {
         assertFalse(scan(known));
     }
 
+    @Test
+    @Config(sdk = 28)
+    public void cleanupDuringImportPreservesPendingRemount() {
+        Shadows.shadowOf(service.getApplication()).grantPermissions(android.Manifest.permission.READ_EXTERNAL_STORAGE);
+        ReflectionHelpers.setStaticField(VideoStoreImportService.class, "isForeground", true);
+        VideoStoreImportImpl worker = mock(VideoStoreImportImpl.class);
+        ReflectionHelpers.setField(service, "mImporter", worker);
+        doAnswer(call -> {
+            service.onStop(null);
+            return null;
+        }).when(worker).doFullImport();
+        ImportState.VIDEO.setDirty(true);
+        try {
+            service.handleMessage(Message.obtain(service.mHandler, VideoStoreImportService.MESSAGE_IMPORT_FULL));
+            verify(worker).interruptImport();
+            verify(worker).destroy();
+            assertTrue(ImportState.VIDEO.isDirty());
+        } finally {
+            ImportState.VIDEO.setDirty(false);
+        }
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void lateServiceCallbacksLeaveDestroyedRetrieverClosed() {
+        MediaRetrieverServiceClient client = new MediaRetrieverServiceClient(service);
+        ServiceConnection connection = ReflectionHelpers.getField(client, "mConnection");
+        ThreadGate gate = ReflectionHelpers.getField(client, "mThreadGate");
+        assertEquals(ThreadGate.CLOSED, gate.getState());
+        client.unbindAndDestroy();
+        connection.onServiceConnected(null, mock(IBinder.class));
+        connection.onServiceDisconnected(null);
+        assertEquals(ThreadGate.BROKEN, gate.getState());
+        assertNull(ReflectionHelpers.getField(client, "mDelegate"));
+    }
+
+    @Test
+    public void unboundRetrieverStopsFullWindowAndKeepsEarlierUpdates() throws Exception {
+        MatrixCursor page = scanCursor();
+        page.addRow(new Object[]{1L, "/image.png", 0, 0});
+        page.addRow(new Object[]{2L, "/movie.mp4", 1, 0});
+        fillWindow(page);
+        List<String> queries = stubPages(page);
+        when(retriever.getMetadata(any(), any(), any())).thenThrow(
+                new MediaRetrieverServiceClient.ServiceManagementException("Unbound from Service."));
+
+        importer.doScan(resolver, service, mock(Blacklist.class));
+
+        assertEquals(Collections.singletonList("-1"), queries);
+        assertTrue(page.isClosed());
+        verify(retriever).getMetadata(eq("/movie.mp4"), any(), any());
+        verify(resolver).applyBatch(eq(VideoStore.AUTHORITY),
+                argThat(operations -> operations.size() == 1));
+    }
+
+    @Test
+    public void cancelledImporterStaysStoppedAfterReplacementStarts() throws Exception {
+        importer.interruptImport();
+        VideoStoreImportImpl replacement = new VideoStoreImportImpl(service);
+        try {
+            List<String> queries = stubPages(scanCursor());
+            replacement.doScan(resolver, service, mock(Blacklist.class));
+            importer.doFullImport();
+            importer.doScan(resolver, service, mock(Blacklist.class));
+            assertEquals(Collections.singletonList("-1"), queries);
+            verifyNoInteractions(retriever);
+            verify(resolver, never()).applyBatch(any(), any());
+        } finally {
+            replacement.destroy();
+        }
+    }
+
+    @Test
+    public void fullWindowAdvancesPastLastProcessedIdEvenWhenProviderIgnoresLimit() throws Exception {
+        MatrixCursor page = scanCursor();
+        fillWindow(page);
+        page.addRow(new Object[]{9000L, "/next.png", 0, 0});
+        MatrixCursor next = scanCursor();
+        next.addRow(new Object[]{9000L, "/next.png", 0, 0});
+        List<String> queries = stubPages(page, next);
+
+        importer.doScan(resolver, service, mock(Blacklist.class));
+
+        assertEquals(Arrays.asList("-1", "5000"), queries);
+        verify(resolver, times(2)).applyBatch(eq(VideoStore.AUTHORITY), any());
+        assertTrue(page.isClosed());
+        assertTrue(next.isClosed());
+    }
+
+    @Test
+    public void failedOrEmptyUpdateStopsPaging() throws Exception {
+        MatrixCursor first = scanCursor();
+        MatrixCursor second = scanCursor();
+        fillWindow(first);
+        fillWindow(second);
+        List<String> queries = stubPages(first, second);
+        when(resolver.applyBatch(eq(VideoStore.AUTHORITY), any()))
+                .thenThrow(new OperationApplicationException("failed batch"))
+                .thenReturn(new ContentProviderResult[]{new ContentProviderResult(0)});
+
+        importer.doScan(resolver, service, mock(Blacklist.class));
+        assertEquals(Collections.singletonList("-1"), queries);
+        importer.doScan(resolver, service, mock(Blacklist.class));
+        assertEquals(Arrays.asList("-1", "-1"), queries);
+        verify(resolver, times(2)).applyBatch(eq(VideoStore.AUTHORITY), any());
+    }
+
+    private void fillWindow(MatrixCursor page) {
+        while (page.getCount() < 2500) {
+            page.addRow(new Object[]{2L * (page.getCount() + 1), "/image.png", 0, 0});
+        }
+    }
+
+    private List<String> stubPages(MatrixCursor... pages) {
+        List<String> queries = new ArrayList<>();
+        Answer<Cursor> answer = invocation -> {
+            int index = queries.size();
+            assertTrue("unexpected query after scan stopped", index < pages.length);
+            String[] args;
+            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q) {
+                Bundle bundle = invocation.getArgument(2);
+                args = bundle.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS);
+            } else {
+                args = invocation.getArgument(3);
+            }
+            queries.add(args[0]);
+            return pages[index];
+        };
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q) {
+            when(resolver.query(eq(VideoStoreInternal.FILES), any(), any(Bundle.class), isNull()))
+                    .thenAnswer(answer);
+        } else {
+            when(resolver.query(eq(VideoStoreInternal.FILES), any(), any(), any(), any()))
+                    .thenAnswer(answer);
+        }
+        return queries;
+    }
+
     private MatrixCursor scanCursor() {
         return new MatrixCursor(new String[] {"_id", "_data", "ArchosMediaScraper_id", "duration"});
     }
 
-    private boolean scan(Cursor cursor) throws Exception {
-        Method scan = VideoStoreImportImpl.class.getDeclaredMethod("handleScanCursor",
-                Cursor.class, ContentResolver.class, Context.class, Blacklist.class);
-        scan.setAccessible(true);
-        return (boolean) scan.invoke(importer, cursor, resolver, service, mock(Blacklist.class));
+    private boolean scan(Cursor cursor) {
+        return importer.handleScanCursor(cursor, resolver, service, mock(Blacklist.class)).syncTrakt;
     }
 
     private void finishWork() {

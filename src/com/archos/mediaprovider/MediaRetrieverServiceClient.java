@@ -36,7 +36,8 @@ public class MediaRetrieverServiceClient {
     private static final boolean DBG = false;
 
     private volatile IMediaRetrieverService mDelegate;
-    private final ThreadGate mThreadGate = new ThreadGate(true) {
+    // Wait for onServiceConnected before allowing metadata requests through.
+    private final ThreadGate mThreadGate = new ThreadGate(false) {
         @Override
         protected void closeAction() {
             mDelegate = null;
@@ -52,14 +53,19 @@ public class MediaRetrieverServiceClient {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             if (DBG) Log.d(TAG, "onServiceConnected");
-            mDelegate = IMediaRetrieverService.Stub.asInterface(service);
-            mThreadGate.open();
+            synchronized (mThreadGate) {
+                if (mBindContext == null) return;
+                mDelegate = IMediaRetrieverService.Stub.asInterface(service);
+                mThreadGate.open();
+            }
         }
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
             if (DBG) Log.d(TAG, "onServiceDisconnected");
-            mThreadGate.close(); // nulls mDelegate via close action
+            synchronized (mThreadGate) {
+                if (mBindContext != null) mThreadGate.close();
+            }
         }
     };
 
@@ -88,14 +94,16 @@ public class MediaRetrieverServiceClient {
      * unbinds from Service and destroys resources
      */
     public void unbindAndDestroy() {
-        if (mBindContext != null) {
+        Context context;
+        // A late callback must never reopen or close a permanently broken gate.
+        synchronized (mThreadGate) {
+            context = mBindContext;
+            if (context == null) return;
             if (DBG) Log.d(TAG, "unbindAndDestroy");
-            mBindContext.unbindService(mConnection);
             mBindContext = null;
-
-            // unblocks all waiting threads
             mThreadGate.breakGate();
         }
+        context.unbindService(mConnection);
     }
 
     public static class ServiceManagementException extends Exception {
@@ -170,8 +178,11 @@ public class MediaRetrieverServiceClient {
                 return delegate.getMetadata(path);
             } catch (RemoteException e) {
                 if (DBG) Log.d(TAG, "getMetadata KILLED service");
-                // we just killed the service => close gate so next call waits
-                mThreadGate.close();
+                synchronized (mThreadGate) {
+                    if (mBindContext == null) break;
+                    // A replacement connection may already have arrived.
+                    if (mDelegate == delegate) mThreadGate.close();
+                }
                 throw e;
             }
         }
