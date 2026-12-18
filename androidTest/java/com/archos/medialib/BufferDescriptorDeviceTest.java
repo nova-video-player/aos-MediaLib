@@ -26,7 +26,6 @@ import com.archos.filecorelibrary.StreamOverHttp;
 import com.archos.filecorelibrary.contentstorage.ContentStorageFileEditor;
 import java.io.*;
 import java.net.*;
-import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -86,15 +85,52 @@ public class BufferDescriptorDeviceTest {
         } finally { conn.disconnect(); proxy.close(); }
     }
 
-    /** Opt-in native check: provide a small seekable MP4 accessible to this test APK. */
-    @Test public void nativePrepareAndSeekAfterJavaDescriptorCloses() throws Exception {
+    @Test public void nativePlayerAcceptsProviderSliceAndKeepsCallerDescriptorOpen() throws Exception {
+        LibAvos.init(context);
+        assertTrue(LibAvos.isAvailable());
+        AvosMediaPlayer player = new AvosMediaPlayer();
+        try (FileInputStream input = new FileInputStream(fixture)) {
+            player.setDataSource(context, BufferTestProvider.uri("slice"));
+            player.setDataSource(input.getFD(), BufferTestProvider.PREFIX, BufferTestProvider.payload.length);
+            player.release();
+            assertTrue(input.getFD().valid());
+        } finally {
+            player.release();
+        }
+    }
+
+    private File installMovie() throws Exception {
         String path = InstrumentationRegistry.getArguments().getString("avosFixturePath");
         assumeTrue("Supply avosFixturePath for the native descriptor test", path != null);
         File movie = new File(path);
         assertTrue("Use a small MP4 fixture (under 16 MiB)", movie.isFile() && movie.length() > 0 && movie.length() < 16 * 1024 * 1024);
-        install(Files.readAllBytes(movie.toPath()));
+        try (InputStream input = new FileInputStream(movie)) {
+            install(readAll(input));
+        }
         LibAvos.init(context);
         assertTrue("Test APK must contain the AVOS native libraries", LibAvos.isAvailable());
+        return movie;
+    }
+
+    @Test public void nativeMetadataReadsSliceAfterCallerClosesDescriptor() throws Exception {
+        installMovie();
+        AvosMediaMetadataRetriever retriever = new AvosMediaMetadataRetriever();
+        try {
+            try (FileInputStream input = new FileInputStream(fixture)) {
+                retriever.setDataSource(input.getFD(), BufferTestProvider.PREFIX, BufferTestProvider.payload.length);
+                assertTrue(input.getFD().valid());
+            }
+            String duration = retriever.extractMetadata(IMediaMetadataRetriever.METADATA_KEY_DURATION);
+            assertNotNull(duration);
+            assertTrue(Long.parseLong(duration) > 0);
+        } finally {
+            retriever.release();
+        }
+    }
+
+    /** Opt-in native check: provide a small seekable MP4 accessible to this test APK. */
+    @Test public void nativePrepareAndSeekAfterJavaDescriptorCloses() throws Exception {
+        File movie = installMovie();
         prepareAndSeek(BufferTestProvider.uri("slice"), true);
         prepareAndSeek(Uri.fromFile(movie), true);
         prepareAndSeek(BufferTestProvider.uri("pipe"), false);

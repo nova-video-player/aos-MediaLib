@@ -23,6 +23,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -103,15 +104,23 @@ public class AvosMediaPlayer implements IMediaPlayer {
     public native void setDataSource(String path, String[] keys, String[] values)
             throws IOException, IllegalArgumentException, SecurityException, IllegalStateException;
 
-    private native void setDataSourceFD(FileDescriptor fd, long offset, long length)
+    private native void nativeSetDataSourceFd(int fd, long offset, long length)
             throws IOException, IllegalArgumentException, IllegalStateException;
     
     public void setDataSource(FileDescriptor fd, long offset, long length)
             throws IOException, IllegalArgumentException, IllegalStateException {
+        if (fd == null) throw new IllegalArgumentException("null file descriptor");
+        try (ParcelFileDescriptor copy = ParcelFileDescriptor.dup(fd)) {
+            setDataSource(copy, offset, length);
+        }
+    }
+
+    private void setDataSource(ParcelFileDescriptor fd, long offset, long length) throws IOException {
         SmbProxy previous;
         synchronized (mLifecycleLock) {
             ensureOpen();
-            setDataSourceFD(fd, offset, length);
+            // AVOS duplicates the borrowed fd before the Java owner closes it.
+            nativeSetDataSourceFd(fd.getFd(), offset, length);
             previous = mSmbProxy;
             mSmbProxy = null;
         }
@@ -148,11 +157,8 @@ public class AvosMediaPlayer implements IMediaPlayer {
             // Note: using getDeclaredLength so that our behavior is the same
             // as previous versions when the content provider is returning
             // a full file.
-            if (fd.getDeclaredLength() < 0) {
-                setDataSource(fd.getFileDescriptor());
-            } else {
-                setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getDeclaredLength());
-            }
+            setDataSource(fd.getParcelFileDescriptor(), fd.getStartOffset(),
+                    Math.max(0, fd.getDeclaredLength()));
             return;
         } catch (SecurityException ex) {
         } catch (IOException ex) {
@@ -177,7 +183,7 @@ public class AvosMediaPlayer implements IMediaPlayer {
             asset = ContentFileDescriptor.open(context.getContentResolver(), uri);
             if (asset == null) return false;
             // Native code duplicates the descriptor and keeps offsets relative to this slice.
-            setDataSource(asset.getFileDescriptor(), asset.getStartOffset(),
+            setDataSource(asset.getParcelFileDescriptor(), asset.getStartOffset(),
                     Math.max(0, asset.getDeclaredLength()));
             return true;
         } catch (IOException | SecurityException | IllegalArgumentException e) {

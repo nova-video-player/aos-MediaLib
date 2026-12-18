@@ -19,6 +19,7 @@ import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -117,22 +118,30 @@ public class AvosMediaMetadataRetriever implements IMediaMetadataRetriever
         setDataSource(uri, null);
     }
 
-    private native void setDataSourceFD(FileDescriptor fd, long offset, long length)
+    private native void nativeSetDataSourceFd(int fd, long offset, long length)
             throws IllegalArgumentException;
 
     public void setDataSource(FileDescriptor fd, long offset, long length)
             throws IllegalArgumentException {
+        if (fd == null) throw new IllegalArgumentException("null file descriptor");
+        try (ParcelFileDescriptor copy = ParcelFileDescriptor.dup(fd)) {
+            setDataSource(copy, offset, length);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot duplicate file descriptor", e);
+        }
+    }
+
+    private void setDataSource(ParcelFileDescriptor fd, long offset, long length) {
         synchronized (mSourceLock) {
             ensureOpen();
-            setDataSourceFD(fd, offset, length);
+            nativeSetDataSourceFd(fd.getFd(), offset, length);
             replaceProxy(null);
-            }
+        }
     }
 
     public void setDataSource(FileDescriptor fd)
             throws IllegalArgumentException {
-        // intentionally less than LONG_MAX
-        setDataSource(fd, 0, 0x7ffffffffffffffL);
+        setDataSource(fd, 0, 0);
     }
     
     public void setDataSource(Context context, Uri uri)
@@ -164,18 +173,14 @@ public class AvosMediaMetadataRetriever implements IMediaMetadataRetriever
                 if (fd == null) {
                     throw new IllegalArgumentException();
                 }
-                FileDescriptor descriptor = fd.getFileDescriptor();
-                if (!descriptor.valid()) {
+                if (!fd.getFileDescriptor().valid()) {
                     throw new IllegalArgumentException();
                 }
                 // Note: using getDeclaredLength so that our behavior is the same
                 // as previous versions when the content provider is returning
                 // a full file.
-                if (fd.getDeclaredLength() < 0) {
-                    setDataSource(descriptor);
-                } else {
-                    setDataSource(descriptor, fd.getStartOffset(), fd.getDeclaredLength());
-                }
+                setDataSource(fd.getParcelFileDescriptor(), fd.getStartOffset(),
+                        Math.max(0, fd.getDeclaredLength()));
                 return;
             } catch (SecurityException ex) {
             } finally {
