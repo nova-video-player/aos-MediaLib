@@ -463,6 +463,22 @@ or last air date counts as a base-info change so a rescrape records that a
 series ended. The columns are not exposed by the `video` view; details screens
 read them through `TagsFactory.buildShowTags()`.
 
+## Collection artwork cache
+
+The selected saga poster and backdrop remain in the existing `movie_collection`
+columns in `media.db`. These selections travel with library backups. The
+[scraper](SCRAPE.md#saga-posters-and-backdrops) can reconstruct the alternative
+images from a TMDb collection ID, so adding the chooser leaves
+`VideoOpenHelper.DATABASE_VERSION` at 65.
+
+`CollectionArtworkCache` owns a separate `collection-artwork.db` under the app
+cache directory. Its two tables, `movie_collection_posters` and
+`movie_collection_backdrops`, hold ordered TMDb paths and language tags.
+The `collections` table records completed lookups, including empty results.
+All three are updated in one transaction after the response has arrived.
+Clearing this cache or rebuilding it on a cache schema change is safe.
+Restoring a library requires no cache restore or migration.
+
 ## 11. Pre-commit checklist
 
 - [ ] New step gated `if (oldVersion < N && newVersion >= N)`.

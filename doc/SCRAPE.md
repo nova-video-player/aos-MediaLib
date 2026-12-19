@@ -38,6 +38,31 @@ ensure grammatical leading articles are handled accurately during alphabetical t
 text cannot identify one language unambiguously, Nova stores `und`; rows that predate v59 are
 also backfilled to `und`.
 
+### Saga posters and backdrops
+
+When an online movie match belongs to a collection, `MovieScraper3` asks
+`MovieCollectionImages` to cache the collection's artwork. The first cache miss
+fetches `/collection/{id}/images` without a language filter. Other movies in
+the same saga reuse that result. Concurrent requests for the same TMDb
+collection ID share the lookup. A confirmed manual movie refresh or
+**Rescrape collections** requests fresh artwork metadata.
+
+The [collection artwork cache](DATABASE_UPDATE.md#collection-artwork-cache)
+stores paths and language tags. The chooser ranks the preferred language first
+and removes duplicate paths separately for posters and backdrops. A language
+change can reorder the list without fetching it again. The scraper downloads
+only the default artwork. The UI loads thumbnails as needed and downloads
+the full image for preview or selection.
+
+TV and phone show the local details immediately. Opening a saga from an older
+library, an NFO import or a cleared cache fills in the missing list in the
+background. No bulk rescrape is needed. A complete response with two empty
+lists is cached. A failed or incomplete lookup leaves any previous lists
+intact and a cache miss can be retried on the next visit. Refreshing a
+collection preserves its selected poster and backdrop independently. If a
+selected TMDb file is missing, the collection refresh retries that image
+even when TMDb has since changed the default.
+
 ### Series run persistence
 
 `ShowIdParser` also stores TMDb's series `status` and `last_air_date` from the

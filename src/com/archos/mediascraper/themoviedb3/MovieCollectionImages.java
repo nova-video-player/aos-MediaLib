@@ -16,17 +16,124 @@
 package com.archos.mediascraper.themoviedb3;
 
 import android.content.Context;
+import android.database.sqlite.SQLiteException;
 import android.util.Log;
 
-import com.archos.mediascraper.BaseTags;
-import com.archos.mediascraper.CollectionTags;
 import com.archos.mediascraper.MovieTags;
+import com.archos.mediascraper.MultiLock;
+import com.archos.mediascraper.Scraper;
 import com.archos.mediascraper.ScraperImage;
+import com.archos.mediascraper.xml.MovieScraper3;
+import com.uwetrottmann.tmdb2.entities.Image;
+import com.uwetrottmann.tmdb2.entities.Images;
+import com.uwetrottmann.tmdb2.services.CollectionsService;
 
-// Get movie collection images (posters and backdrops) for a specific movie id and language (ISO 939-1 code)
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+import retrofit2.Response;
+
+/** Collection artwork shared by movie scraping and the saga details chooser. */
 public class MovieCollectionImages {
     private static final String TAG = MovieCollectionImages.class.getSimpleName();
     private static final boolean DBG = false;
+
+    public final List<ScraperImage> posters = new ArrayList<>();
+    public final List<ScraperImage> backdrops = new ArrayList<>();
+
+    private static final MultiLock<Long> locks = new MultiLock<>();
+
+    /** Blocking lookup. Only legacy libraries, evicted entries and failed scrapes need TMDb here. */
+    public static MovieCollectionImages load(Context context, long collectionId) throws IOException {
+        return fromImages(lookup(context, collectionId, null, false), Scraper.getLanguage(context));
+    }
+
+    /** Do not let an optional artwork failure abort a movie scrape or erase a previous list. */
+    public static void cacheForScrape(Context context, long collectionId, CollectionsService service,
+                                      boolean refresh) {
+        try {
+            lookup(context, collectionId, service, refresh);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Collection artwork unavailable (" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    // A non-null service is a scraper warming the cache. Avoid reading every row for every
+    // movie in a collection. The per-ID lock coalesces concurrent scrapes and first opens.
+    private static Images lookup(Context context, long id, CollectionsService service,
+                                 boolean refresh) throws IOException {
+        if (id <= 0 || id > Integer.MAX_VALUE) return null;
+        locks.lock(id);
+        try (CollectionArtworkCache cache = new CollectionArtworkCache(context)) {
+            if (!refresh) {
+                try {
+                    if (cache.contains(id)) return service == null ? cache.read(id) : null;
+                } catch (SQLiteException e) {
+                    Log.w(TAG, "Cannot read collection artwork cache (" + e.getClass().getSimpleName() + ")");
+                }
+            }
+            // No transaction spans the network request. Request all languages as the chooser
+            // ranks them locally, including when the preferred language changes later.
+            if (service == null) service = MovieScraper3.getCollectionService(context);
+            Response<Images> response = service.images((int) id, null).execute();
+            if (!response.isSuccessful()) {
+                if (response.errorBody() != null) response.errorBody().close();
+                throw new IOException("Collection images request failed with HTTP " + response.code());
+            }
+            Images images = response.body();
+            if (images == null || (images.id != null && images.id.longValue() != id)
+                    || !validList(images.posters) || !validList(images.backdrops)) {
+                throw new IOException("Incomplete collection images response");
+            }
+            try {
+                cache.replace(id, images);
+            } catch (SQLiteException e) {
+                Log.w(TAG, "Cannot cache collection artwork (" + e.getClass().getSimpleName() + ")");
+            }
+            return images;
+        } finally {
+            locks.unlock(id);
+        }
+    }
+
+    private static boolean validList(List<Image> images) {
+        if (images == null) return false;
+        for (Image image : images) {
+            if (image == null || image.file_path == null || !image.file_path.startsWith("/")) return false;
+        }
+        return true;
+    }
+
+    static MovieCollectionImages fromImages(Images images, String language) {
+        MovieCollectionImages result = new MovieCollectionImages();
+        if (images == null) return result;
+        for (String path : paths(images.posters, language)) {
+            ScraperImage image = new ScraperImage(ScraperImage.Type.COLLECTION_POSTER, null);
+            image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W342));
+            image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W92));
+            result.posters.add(image);
+        }
+        for (String path : paths(images.backdrops, language)) {
+            ScraperImage image = new ScraperImage(ScraperImage.Type.COLLECTION_BACKDROP, null);
+            image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W1280));
+            image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W300));
+            result.backdrops.add(image);
+        }
+        return result;
+    }
+
+    private static Iterable<String> paths(List<Image> images, String language) {
+        List<ImageUtils.Image> ranked = new ArrayList<>();
+        if (images != null) {
+            for (Image image : images) {
+                if (image == null || image.file_path == null || !image.file_path.startsWith("/")) continue;
+                ranked.add(new ImageUtils.Image(image.file_path, image.iso_639_1, language, ranked.size()));
+            }
+        }
+        return new LinkedHashSet<>(ImageUtils.getSortedPaths(ranked));
+    }
 
     public static void downloadCollectionImage(MovieTags tag,
                                          ImageConfiguration.PosterSize posterFullSize,

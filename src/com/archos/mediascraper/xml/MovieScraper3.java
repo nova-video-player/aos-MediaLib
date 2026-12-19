@@ -35,6 +35,7 @@ import com.archos.mediascraper.themoviedb3.CollectionInfo;
 import com.archos.mediascraper.themoviedb3.CollectionResult;
 import com.archos.mediascraper.themoviedb3.ImageConfiguration;
 import com.archos.mediascraper.themoviedb3.MovieCollection;
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.MovieId2;
 import com.archos.mediascraper.themoviedb3.MovieIdDescription2;
 import com.archos.mediascraper.themoviedb3.MovieIdResult;
@@ -87,11 +88,12 @@ public class MovieScraper3 extends BaseScraper2 {
 
     public MovieScraper3(Context context) {
         super(context);
-        // ensure cache is initialized
-        synchronized (MovieScraper3.class) {
-            cache = ScraperCache.getCache(context);
-            apiKey = context.getString(R.string.tmdb_api_key);
-        }
+        initialize(context);
+    }
+
+    private static synchronized void initialize(Context context) {
+        cache = ScraperCache.getCache(context);
+        apiKey = context.getString(R.string.tmdb_api_key);
     }
 
     public static synchronized void reauth() {
@@ -119,6 +121,15 @@ public class MovieScraper3 extends BaseScraper2 {
     public static synchronized CollectionsService getCollectionService() {
         if (collectionService == null) reauth();
         return collectionService;
+    }
+
+    /** Saga details can be opened before the first movie scrape in this process. */
+    public static synchronized CollectionsService getCollectionService(Context context) {
+        if (apiKey == null) {
+            initialize(context);
+            reauth();
+        }
+        return getCollectionService();
     }
 
     @Override
@@ -557,22 +568,27 @@ public class MovieScraper3 extends BaseScraper2 {
         MovieTags tag = search.tag;
         tag.setFile(searchFile);
 
-        // MovieCollection poster/backdrops and information are handled in the MovieTag because it is easier
-        if (tag.getCollectionId() != -1 && ! isCollectionAlreadyKnown(tag.getCollectionId(), mContext)) { // in presence of a movie collection/saga
-            CollectionResult collectionResult = MovieCollection.getInfo(tag.getCollectionId(), language, getCollectionService());
-            if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {
-                CollectionInfo collectionInfo = collectionResult.collectionInfo;
-                if (collectionInfo.name != null) tag.setCollectionName(collectionInfo.name);
-                if (collectionInfo.description != null) tag.setCollectionDescription(collectionInfo.description);
-                if (collectionInfo.poster != null) tag.setCollectionPosterPath(collectionInfo.poster);
-                if (collectionInfo.backdrop != null) tag.setCollectionBackdropPath(collectionInfo.backdrop);
+        if (tag.getCollectionId() > 0) {
+            CollectionsService collections = refreshSourceMetadata
+                    ? requestTmdb.collectionService() : getCollectionService();
+            // Known sagas can predate the artwork cache. Only the first movie needs a lookup.
+            MovieCollectionImages.cacheForScrape(mContext, tag.getCollectionId(), collections, refreshSourceMetadata);
+            if (!isCollectionAlreadyKnown(tag.getCollectionId(), mContext)) {
+                CollectionResult collectionResult = MovieCollection.getInfo(tag.getCollectionId(), language, collections);
+                if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {
+                    CollectionInfo collectionInfo = collectionResult.collectionInfo;
+                    if (collectionInfo.name != null) tag.setCollectionName(collectionInfo.name);
+                    if (collectionInfo.description != null) tag.setCollectionDescription(collectionInfo.description);
+                    if (collectionInfo.poster != null) tag.setCollectionPosterPath(collectionInfo.poster);
+                    if (collectionInfo.backdrop != null) tag.setCollectionBackdropPath(collectionInfo.backdrop);
+                }
+                downloadCollectionImage(tag,
+                        ImageConfiguration.PosterSize.W342,    // large poster
+                        ImageConfiguration.PosterSize.W92,     // thumb poster
+                        ImageConfiguration.BackdropSize.W1280, // large bd
+                        ImageConfiguration.BackdropSize.W300,  // thumb bd
+                        searchFile.toString(), mContext);
             }
-            downloadCollectionImage(tag,
-                    ImageConfiguration.PosterSize.W342,    // large poster
-                    ImageConfiguration.PosterSize.W92,     // thumb poster
-                    ImageConfiguration.BackdropSize.W1280, // large bd
-                    ImageConfiguration.BackdropSize.W300,  // thumb bd
-                    searchFile.toString(), mContext);
         }
 
         // if there was no movie description in the native language get it from default

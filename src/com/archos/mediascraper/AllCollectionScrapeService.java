@@ -40,6 +40,7 @@ import com.archos.mediaprovider.video.ScraperStore;
 import com.archos.mediascraper.themoviedb3.CollectionInfo;
 import com.archos.mediascraper.themoviedb3.CollectionResult;
 import com.archos.mediascraper.themoviedb3.MovieCollection;
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.MyTmdb;
 import com.uwetrottmann.tmdb2.services.CollectionsService;
 
@@ -48,8 +49,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.util.concurrent.ConcurrentHashMap;
-
-import okhttp3.Cache;
 
 public class AllCollectionScrapeService extends Service implements DefaultLifecycleObserver {
     private static final String PREFERENCE_NAME = "themoviedb.org";
@@ -74,16 +73,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
     private static volatile int sNumberOfCollectionsRemainingToProcess = 0;
     private volatile boolean isForeground = false;
 
-    private static Context mContext;
-
-    // Add caching for OkHttpClient so that queries for episodes from a same tvshow will get a boost in resolution
-    static Cache cache;
-
-    private static volatile MyTmdb tmdb = null;
-    private static volatile CollectionsService collectionService = null;
-
-    static String apiKey = null;
-
     private volatile Looper mServiceLooper;
     private volatile ServiceHandler mServiceHandler;
 
@@ -97,16 +86,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
             onHandleIntent((Intent) msg.obj);
             stopSelf(msg.arg1);
         }
-    }
-
-    public static synchronized void reauth() {
-        tmdb = new MyTmdb(apiKey, cache);
-        collectionService = tmdb.collectionService();
-    }
-
-    public static synchronized CollectionsService getCollectionService() {
-        if (collectionService == null) reauth();
-        return collectionService;
     }
 
     /** State consumed by the Leanback scanner/scraper progress overlay. */
@@ -194,12 +173,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
         thread.start();
         mServiceLooper = thread.getLooper();
         mServiceHandler = new ServiceHandler(mServiceLooper);
-
-        // ensure cache is initialized
-        synchronized (AllCollectionScrapeService.class) {
-            cache = ScraperCache.getCache(getApplicationContext());
-            apiKey = getString(R.string.tmdb_api_key);
-        }
 
         // need to do that early to avoid ANR on Android 26+
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -309,12 +282,14 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
         String language = Scraper.getLanguage(getApplicationContext());
 
         try {
+            // Explicit collection refreshes bypass both the HTTP cache and the artwork cache.
+            CollectionsService collections = new MyTmdb(getString(R.string.tmdb_api_key), null).collectionService();
             // do the processing
             while (cursor.moveToNext() && isForeground) {
                 long collectionId = cursor.getLong(0);
                 if (log.isDebugEnabled()) log.debug("handleCursor: scraping {}", collectionId);
-                // scrape collectionId
-                CollectionResult collectionResult = MovieCollection.getInfo(collectionId, language, getCollectionService());
+                MovieCollectionImages.cacheForScrape(this, collectionId, collections, true);
+                CollectionResult collectionResult = MovieCollection.getInfo(collectionId, language, collections);
 
                 if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {
                     CollectionInfo collectionInfo = collectionResult.collectionInfo;
