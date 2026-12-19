@@ -317,35 +317,15 @@ public class MovieTags extends VideoTags {
                     cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
                 }
                 
-                // Only update poster fields if this movie has poster data
-                if (mCollectionPosterLargeUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_URL, mCollectionPosterLargeUrl);
+                if (mCollectionName != null || mCollectionDescription != null) {
+                    allOperations.add(cop.build());
                 }
-                if (mCollectionPosterLargeFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_FILE, mCollectionPosterLargeFile);
-                }
-                if (mCollectionPosterThumbUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_URL, mCollectionPosterThumbUrl);
-                }
-                if (mCollectionPosterThumbFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_FILE, mCollectionPosterThumbFile);
-                }
-                
-                // Only update backdrop fields if this movie has backdrop data
-                if (mCollectionBackdropLargeUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_URL, mCollectionBackdropLargeUrl);
-                }
-                if (mCollectionBackdropLargeFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_FILE, mCollectionBackdropLargeFile);
-                }
-                if (mCollectionBackdropThumbUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_URL, mCollectionBackdropThumbUrl);
-                }
-                if (mCollectionBackdropThumbFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_FILE, mCollectionBackdropThumbFile);
-                }
-                
-                allOperations.add(cop.build());
+                CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_POSTER,
+                        mCollectionPosterLargeUrl, mCollectionPosterLargeFile,
+                        mCollectionPosterThumbUrl, mCollectionPosterThumbFile);
+                CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_BACKDROP,
+                        mCollectionBackdropLargeUrl, mCollectionBackdropLargeFile,
+                        mCollectionBackdropThumbUrl, mCollectionBackdropThumbFile);
             }
         }
 

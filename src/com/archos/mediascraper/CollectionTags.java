@@ -25,6 +25,7 @@ import android.os.Parcelable;
 import android.os.RemoteException;
 
 import com.archos.mediaprovider.video.ScraperStore;
+import com.archos.mediaprovider.video.ScraperStore.MovieCollections;
 import com.archos.mediascraper.themoviedb3.ImageConfiguration;
 
 import org.slf4j.Logger;
@@ -155,34 +156,31 @@ public class CollectionTags implements Parcelable {
         if (log.isDebugEnabled()) log.debug("save: collection {}, title {}, forceUpdate {}", mId, mTitle, forceUpdate);
 
         ContentResolver cr = context.getContentResolver();
-        ContentProviderOperation.Builder cop = null;
-        if (forceUpdate) { // we know that the entry exists, this is an update
-            cop = ContentProviderOperation.newUpdate(ScraperStore.MovieCollections.URI.BASE).withSelection(WHERE_ID, new String[]{String.valueOf(mId)});
-        } else { // let's see if this is an update or new entry
-            Cursor c = cr.query(ScraperStore.MovieCollections.URI.BASE, PROJECTION_ID, WHERE_ID,
-                    new String[]{String.valueOf(mId)}, null);
-            if (c != null) { // entry exists this is an update
-                cop = ContentProviderOperation.newUpdate(ScraperStore.MovieCollections.URI.BASE).withSelection(WHERE_ID, new String[]{String.valueOf(mId)});
-                c.close();
-            } else { // entry does not exist this is an insert
-                cop = ContentProviderOperation.newInsert(ScraperStore.MovieCollections.URI.BASE);
-                cop.withValue(ScraperStore.MovieCollections.ID, mId);
+        boolean update = forceUpdate;
+        if (!update) {
+            try (Cursor c = cr.query(MovieCollections.URI.BASE, PROJECTION_ID, WHERE_ID,
+                    new String[]{String.valueOf(mId)}, null)) {
+                update = c != null && c.moveToFirst();
             }
         }
+        ContentProviderOperation.Builder cop;
+        if (update) {
+            cop = ContentProviderOperation.newUpdate(MovieCollections.URI.BASE)
+                    .withSelection(WHERE_ID, new String[]{String.valueOf(mId)});
+        } else {
+            cop = ContentProviderOperation.newInsert(MovieCollections.URI.BASE)
+                    .withValue(MovieCollections.ID, mId);
+        }
 
-        cop.withValue(ScraperStore.MovieCollections.NAME, mTitle);
-        cop.withValue(ScraperStore.MovieCollections.SORT_NAME, mTitle);
-        cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mPlot);
-        cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_URL, mPosterLargeUrl);
-        cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_FILE, mPosterLargeFile);
-        cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_URL, mPosterThumbUrl);
-        cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_FILE, mPosterThumbFile);
-        cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_URL, mBackdropLargeUrl);
-        cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_FILE, mBackdropLargeFile);
-        cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_URL, mBackdropThumbUrl);
-        cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_FILE, mBackdropThumbFile);
+        cop.withValue(MovieCollections.NAME, mTitle);
+        cop.withValue(MovieCollections.SORT_NAME, mTitle);
+        cop.withValue(MovieCollections.DESCRIPTION, mPlot);
         ArrayList<ContentProviderOperation> allOperations = new ArrayList<>();
         allOperations.add(cop.build());
+        addDefaultArtwork(allOperations, mId, ScraperImage.Type.COLLECTION_POSTER,
+                mPosterLargeUrl, mPosterLargeFile, mPosterThumbUrl, mPosterThumbFile);
+        addDefaultArtwork(allOperations, mId, ScraperImage.Type.COLLECTION_BACKDROP,
+                mBackdropLargeUrl, mBackdropLargeFile, mBackdropThumbUrl, mBackdropThumbFile);
 
         long result = -1;
         try {
@@ -192,6 +190,22 @@ public class CollectionTags implements Parcelable {
             log.error("Exception", e);
         }
         return result;
+    }
+
+    // Check at write time: a selection can change while the scraper is downloading images.
+    static void addDefaultArtwork(ArrayList<ContentProviderOperation> operations, long id,
+                                  ScraperImage.Type type, String url, String file,
+                                  String thumbUrl, String thumbFile) {
+        if (file == null && url == null) return;
+        ContentProviderOperation.Builder update = ContentProviderOperation.newUpdate(MovieCollections.URI.BASE)
+                .withSelection(WHERE_ID + " AND " + type.largeFileColumn + " IS NULL AND ("
+                                + type.largeUrlColumn + " IS NULL OR " + type.largeUrlColumn + "=?)",
+                        new String[]{String.valueOf(id), url});
+        if (url != null) update.withValue(type.largeUrlColumn, url);
+        if (file != null) update.withValue(type.largeFileColumn, file);
+        if (thumbUrl != null) update.withValue(type.thumbUrlColumn, thumbUrl);
+        if (thumbFile != null) update.withValue(type.thumbFileColumn, thumbFile);
+        operations.add(update.build());
     }
 
     @Override
