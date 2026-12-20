@@ -42,8 +42,15 @@ also backfilled to `und`.
 
 When an online movie match belongs to a saga, `MovieScraper3` requests
 `/collection/{id}/images` if its artwork list is missing. `MovieTags.save`
-saves the images after the movie and saga exist. A confirmed manual movie
-refresh or **Rescrape collections** requests fresh artwork metadata.
+saves the images after the movie and saga exist. The first movie also
+fetches the saga summary and downloads the default poster and backdrop.
+Subsequent automatic scans reuse the stored summary.
+
+A manual movie rescrape requests the latest saga summary and artwork
+lists even for a known saga. Saving the movie updates the saga title,
+sort key and description while keeping the selected poster and backdrop.
+Missing or blank summary fields and failed requests leave existing text
+intact. **Rescrape collections** also refreshes summaries and artwork lists.
 
 The [v66 artwork tables](DATABASE_UPDATE.md#11-version-66-saga-artwork)
 store URLs, language tags, display order and downloaded paths. The chooser

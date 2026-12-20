@@ -298,6 +298,7 @@ public class MovieTags extends VideoTags {
                 cop = ContentProviderOperation.newInsert(ScraperStore.MovieCollections.URI.BASE);
                 cop.withValue(ScraperStore.MovieCollections.ID, mCollectionId);
                 cop.withValue(ScraperStore.MovieCollections.NAME, mCollectionName);
+                cop.withValue(ScraperStore.MovieCollections.SORT_NAME, mCollectionName != null ? mCollectionName : "");
                 cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
                 allOperations.add(cop.build());
             } else {
@@ -308,6 +309,7 @@ public class MovieTags extends VideoTags {
                 // Always update name and description if available
                 if (mCollectionName != null) {
                     cop.withValue(ScraperStore.MovieCollections.NAME, mCollectionName);
+                    cop.withValue(ScraperStore.MovieCollections.SORT_NAME, mCollectionName);
                 }
                 if (mCollectionDescription != null) {
                     cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
@@ -484,22 +486,26 @@ public class MovieTags extends VideoTags {
         addDefaultBackdrop(image);
     }
 
+    private static Cursor queryCollection(Context context, int id, String... columns) {
+        return context.getContentResolver().query(ScraperStore.MovieCollections.URI.BASE, columns,
+                ScraperStore.MovieCollections.ID + "=?", new String[]{String.valueOf(id)}, null);
+    }
+
     public static boolean isCollectionAlreadyKnown(Integer collectionId, Context context) {
-        ContentResolver contentResolver = context.getContentResolver();
-        String[] selectionArgs = {String.valueOf(collectionId)};
-        String[] baseProjection = {ScraperStore.MovieCollections.ID};
-        String nameSelection = ScraperStore.MovieCollections.ID + "=?";
-        Cursor cursor = contentResolver.query(ScraperStore.MovieCollections.URI.BASE, baseProjection,
-                nameSelection, selectionArgs, null);
-        boolean isKnown = false;
-        if (cursor != null) {
-            try {
-                isKnown = cursor.moveToFirst();
-            } finally {
-                cursor.close();
-            }
+        try (Cursor cursor = queryCollection(context, collectionId, ScraperStore.MovieCollections.ID)) {
+            return cursor != null && cursor.moveToFirst();
         }
-        return isKnown;
+    }
+
+    /** Prefer the saved saga summary over the abbreviated belongs_to_collection in a movie response. */
+    public boolean loadStoredCollectionMetadata(Context context) {
+        try (Cursor cursor = queryCollection(context, mCollectionId, ScraperStore.MovieCollections.NAME,
+                ScraperStore.MovieCollections.DESCRIPTION)) {
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            if (!TextUtils.isEmpty(cursor.getString(0))) mCollectionName = cursor.getString(0);
+            if (!TextUtils.isEmpty(cursor.getString(1))) mCollectionDescription = cursor.getString(1);
+            return true;
+        }
     }
 
     public void setTrailers(List<ScraperTrailer> trailers) {
