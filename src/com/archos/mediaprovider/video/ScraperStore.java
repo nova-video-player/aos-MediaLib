@@ -446,6 +446,11 @@ public final class ScraperStore {
 
     public static class MovieCollections {
         public static final String ID = "m_coll_id";
+        public static final String POSTER_ID = "m_coll_poster_id";
+        public static final String BACKDROP_ID = "m_coll_backdrop_id";
+        public static final String IMAGES_LOADED = "m_coll_images_loaded";
+        public static final String IMAGE_LANGUAGE = "image_language";
+        public static final String IMAGE_POSITION = "image_position";
         public static final String NAME = "m_coll_name";
         /** Normalized sort title */
         public static final String SORT_NAME = "m_coll_sort_name";
@@ -459,6 +464,8 @@ public final class ScraperStore {
         public static final String BACKDROP_THUMB_URL = "m_coll_bd_thumb_url";
         public static final String BACKDROP_THUMB_FILE = "m_coll_bd_thumb_file";
         public static class URI {
+            public static final Uri POSTERS = Uri.parse(CONTENT_AUTHORITY + "/tags/moviecollectionposters");
+            public static final Uri BACKDROPS = Uri.parse(CONTENT_AUTHORITY + "/tags/moviecollectionbackdrops");
             public static final Uri BASE = Uri.parse(CONTENT_AUTHORITY + "/tags/moviecollections");
             public static final Uri BY_COLLECTION_ID = Uri.parse(CONTENT_AUTHORITY + "/tags/moviecollections/byremote");
             public static final Uri ALL = Uri.parse(CONTENT_AUTHORITY + "/tags/moviecollections/");

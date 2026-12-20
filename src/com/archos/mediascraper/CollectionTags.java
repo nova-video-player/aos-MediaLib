@@ -197,7 +197,17 @@ public class CollectionTags implements Parcelable {
                                   ScraperImage.Type type, String url, String file,
                                   String thumbUrl, String thumbFile) {
         if (file == null && url == null) return;
+        String selected = type == ScraperImage.Type.COLLECTION_POSTER
+                ? MovieCollections.POSTER_ID : MovieCollections.BACKDROP_ID;
+        int imageIndex = operations.size();
+        ScraperImage image = new ScraperImage(type, null);
+        image.setLargeUrl(url);
+        image.setLargeFile(file);
+        image.setThumbUrl(thumbUrl);
+        image.setThumbFile(thumbFile);
+        operations.add(image.getSaveOperation(id));
         ContentProviderOperation.Builder update = ContentProviderOperation.newUpdate(MovieCollections.URI.BASE)
+                .withValueBackReference(selected, imageIndex)
                 .withSelection(WHERE_ID + " AND " + type.largeFileColumn + " IS NULL AND ("
                                 + type.largeUrlColumn + " IS NULL OR " + type.largeUrlColumn + "=?)",
                         new String[]{String.valueOf(id), url});

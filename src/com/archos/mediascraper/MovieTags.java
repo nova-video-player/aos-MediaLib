@@ -295,14 +295,6 @@ public class MovieTags extends VideoTags {
                 cop.withValue(ScraperStore.MovieCollections.ID, mCollectionId);
                 cop.withValue(ScraperStore.MovieCollections.NAME, mCollectionName);
                 cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_URL, mCollectionPosterLargeUrl);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_FILE, mCollectionPosterLargeFile);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_URL, mCollectionPosterThumbUrl);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_FILE, mCollectionPosterThumbFile);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_URL, mCollectionBackdropLargeUrl);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_FILE, mCollectionBackdropLargeFile);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_URL, mCollectionBackdropThumbUrl);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_FILE, mCollectionBackdropThumbFile);
                 allOperations.add(cop.build());
             } else {
                 if (log.isDebugEnabled()) log.debug("save: collection {} already exists, updating only non-null fields", mCollectionId);
@@ -320,13 +312,13 @@ public class MovieTags extends VideoTags {
                 if (mCollectionName != null || mCollectionDescription != null) {
                     allOperations.add(cop.build());
                 }
-                CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_POSTER,
-                        mCollectionPosterLargeUrl, mCollectionPosterLargeFile,
-                        mCollectionPosterThumbUrl, mCollectionPosterThumbFile);
-                CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_BACKDROP,
-                        mCollectionBackdropLargeUrl, mCollectionBackdropLargeFile,
-                        mCollectionBackdropThumbUrl, mCollectionBackdropThumbFile);
             }
+            CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_POSTER,
+                    mCollectionPosterLargeUrl, mCollectionPosterLargeFile,
+                    mCollectionPosterThumbUrl, mCollectionPosterThumbFile);
+            CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_BACKDROP,
+                    mCollectionBackdropLargeUrl, mCollectionBackdropLargeFile,
+                    mCollectionBackdropThumbUrl, mCollectionBackdropThumbFile);
         }
 
         // backreferences to first poster / backdrop. Set to the position of

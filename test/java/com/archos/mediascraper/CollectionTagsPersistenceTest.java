@@ -56,8 +56,12 @@ public class CollectionTagsPersistenceTest {
         ArchosUtils.setGlobalContext(app);
         Robolectric.setupContentProvider(VideoProvider.class, ScraperStore.AUTHORITY);
         SQLiteDatabase db = VideoDb.get(app);
-        db.execSQL("INSERT INTO movie_collection(m_coll_id,m_coll_name,m_coll_po_large_file,"
-                + "m_coll_po_large_url) VALUES (8091,'Old','chosen.jpg','chosen-url')");
+        CollectionTags initial = new CollectionTags();
+        initial.setId(8091);
+        initial.setTitle("Old");
+        initial.setPosterLargeFile("chosen.jpg");
+        initial.setPosterLargeUrl("chosen-url");
+        assertEquals(8091, initial.save(app, false));
         CollectionTags tags = new CollectionTags();
         tags.setId(8091);
         tags.setTitle("Updated");
@@ -70,7 +74,10 @@ public class CollectionTagsPersistenceTest {
         tags.setBackdropLargeFile("replacement.jpg");
         assertEquals(8091, tags.save(app, true));
         try (Cursor cursor = db.rawQuery("SELECT m_coll_name,m_coll_po_large_file,m_coll_po_large_url,"
-                + "m_coll_bd_large_file,m_coll_bd_large_url FROM movie_collection WHERE m_coll_id=8091", null)) {
+                + "m_coll_bd_large_file,m_coll_bd_large_url FROM movie_collection WHERE m_coll_id=8091 "
+                + "AND m_coll_poster_id IN (SELECT _id FROM movie_collection_posters WHERE m_coll_po_large_file='chosen.jpg') "
+                + "AND m_coll_backdrop_id IN (SELECT _id FROM movie_collection_backdrops WHERE m_coll_bd_large_file='wide.jpg')",
+                null)) {
             assertTrue(cursor.moveToFirst());
             assertEquals("Updated", cursor.getString(0));
             assertEquals("chosen.jpg", cursor.getString(1));

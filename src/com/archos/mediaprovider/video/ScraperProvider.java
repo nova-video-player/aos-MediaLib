@@ -151,6 +151,9 @@ public class ScraperProvider extends ContentProvider {
     private static final int WRITER_EPISODE = SCRAPER_PROVIDER_OFFSET + 166;
     private static final int WRITER_NAME = SCRAPER_PROVIDER_OFFSET + 167;
 
+    private static final int COLLECTION_POSTERS = SCRAPER_PROVIDER_OFFSET + 168;
+    private static final int COLLECTION_BACKDROPS = SCRAPER_PROVIDER_OFFSET + 169;
+
     private static UriMatcher sUriMatcher;
 
     /**
@@ -338,6 +341,10 @@ public class ScraperProvider extends ContentProvider {
                 MOVIE_TRAILERS_MOVIE_ID);
 
         // movie collection
+        sUriMatcher.addURI(ScraperStore.AUTHORITY, getPath(ScraperStore.MovieCollections.URI.POSTERS),
+                COLLECTION_POSTERS);
+        sUriMatcher.addURI(ScraperStore.AUTHORITY, getPath(ScraperStore.MovieCollections.URI.BACKDROPS),
+                COLLECTION_BACKDROPS);
         sUriMatcher.addURI(ScraperStore.AUTHORITY, getPath(ScraperStore.MovieCollections.URI.BASE),
                 MOVIE_COLLECTION);
         sUriMatcher.addURI(ScraperStore.AUTHORITY, getPath(ScraperStore.MovieCollections.URI.BY_COLLECTION_ID) + "/#",
@@ -741,6 +748,30 @@ public class ScraperProvider extends ContentProvider {
                 }
                 noteUri = createUriAndNotify(rowId, db, ScraperStore.ShowBackdrops.URI.BASE, cr);
                 break;
+            case COLLECTION_POSTERS:
+            case COLLECTION_BACKDROPS:
+                boolean poster = sUriMatcher.match(uri) == COLLECTION_POSTERS;
+                Type type = poster ? Type.COLLECTION_POSTER : Type.COLLECTION_BACKDROP;
+                String table = poster ? ScraperTables.COLLECTION_POSTERS_TABLE_NAME
+                        : ScraperTables.COLLECTION_BACKDROPS_TABLE_NAME;
+                rowId = db.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_IGNORE);
+                if (rowId < 0) {
+                    // A URL may already be listed before the selected file is downloaded.
+                    String url = values.getAsString(type.largeUrlColumn);
+                    String file = values.getAsString(type.largeFileColumn);
+                    String key = url != null ? type.largeUrlColumn : type.largeFileColumn;
+                    try (Cursor cursor = db.query(table, ID_PROJ, type.remoteIdColumn + "=? AND " + key + "=?",
+                            new String[]{values.getAsString(type.remoteIdColumn), url != null ? url : file},
+                            null, null, null)) {
+                        if (cursor.moveToFirst()) rowId = cursor.getLong(0);
+                    }
+                    if (rowId >= 0 && file != null) {
+                        db.update(table, values, "_id=? AND " + type.largeFileColumn + " IS NULL",
+                                new String[]{Long.toString(rowId)});
+                    }
+                }
+                noteUri = createUriAndNotify(rowId, db, type.baseUri, cr);
+                break;
             case MOVIE_COLLECTION:
                 rowId = db.insertWithOnConflict(ScraperTables.MOVIE_COLLECTION_TABLE_NAME,
                         ScraperStore.MovieCollections.ID, values, SQLiteDatabase.CONFLICT_IGNORE);
@@ -1082,6 +1113,12 @@ public class ScraperProvider extends ContentProvider {
                 qb.setTables(ScraperTables.MOVIE_TRAILERS_TABLE_NAME);
                 break;
 
+            case COLLECTION_POSTERS:
+                qb.setTables(ScraperTables.COLLECTION_POSTERS_TABLE_NAME);
+                break;
+            case COLLECTION_BACKDROPS:
+                qb.setTables(ScraperTables.COLLECTION_BACKDROPS_TABLE_NAME);
+                break;
             case MOVIE_COLLECTION:
                 qb.setTables(ScraperTables.MOVIE_COLLECTION_TABLE_NAME);
                 break;
@@ -1295,6 +1332,12 @@ public class ScraperProvider extends ContentProvider {
                 break;
             case SHOW_POSTERS:
                 table = ScraperTables.SHOW_POSTERS_TABLE_NAME;
+                break;
+            case COLLECTION_POSTERS:
+                table = ScraperTables.COLLECTION_POSTERS_TABLE_NAME;
+                break;
+            case COLLECTION_BACKDROPS:
+                table = ScraperTables.COLLECTION_BACKDROPS_TABLE_NAME;
                 break;
             case MOVIE_COLLECTION_ID:
                 selection = "_id=?";
