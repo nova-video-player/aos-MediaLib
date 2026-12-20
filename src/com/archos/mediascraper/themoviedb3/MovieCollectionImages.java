@@ -15,10 +15,15 @@
 
 package com.archos.mediascraper.themoviedb3;
 
+import android.content.ContentValues;
 import android.content.Context;
-import android.database.sqlite.SQLiteException;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.util.Log;
 
+import com.archos.mediaprovider.VideoDb;
+import com.archos.mediaprovider.video.ScraperStore.MovieCollections;
+import com.archos.mediaprovider.video.ScraperTables;
 import com.archos.mediascraper.MovieTags;
 import com.archos.mediascraper.MultiLock;
 import com.archos.mediascraper.Scraper;
@@ -30,8 +35,9 @@ import com.uwetrottmann.tmdb2.services.CollectionsService;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import retrofit2.Response;
 
@@ -45,56 +51,67 @@ public class MovieCollectionImages {
 
     private static final MultiLock<Long> locks = new MultiLock<>();
 
-    /** Blocking lookup. Only legacy libraries, evicted entries and failed scrapes need TMDb here. */
-    public static MovieCollectionImages load(Context context, long collectionId) throws IOException {
-        return fromImages(lookup(context, collectionId, null, false), Scraper.getLanguage(context));
+    /** Fetch missing lists for upgraded libraries and NFO imports on first visit. */
+    public static MovieCollectionImages load(Context context, long id) {
+        return load(context, id, Scraper.getLanguage(context), null);
     }
 
-    /** Do not let an optional artwork failure abort a movie scrape or erase a previous list. */
-    public static void cacheForScrape(Context context, long collectionId, CollectionsService service,
-                                      boolean refresh) {
+    static MovieCollectionImages load(Context context, long id, String language, CollectionsService service) {
+        MovieCollectionImages result = new MovieCollectionImages();
+        if (id <= 0 || id > Integer.MAX_VALUE) return result;
+        locks.lock(id);
         try {
-            lookup(context, collectionId, service, refresh);
-        } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "Collection artwork unavailable (" + e.getClass().getSimpleName() + ")");
+            if (needsLookup(context, id)) {
+                MovieCollectionImages fetched = fetch(context, id, service);
+                if (fetched != null) fetched.save(context, id);
+            }
+            read(context, id, ScraperImage.Type.COLLECTION_POSTER, language, result.posters);
+            read(context, id, ScraperImage.Type.COLLECTION_BACKDROP, language, result.backdrops);
+            return result;
+        } finally {
+            locks.unlock(id);
         }
     }
 
-    // A non-null service is a scraper warming the cache. Avoid reading every row for every
-    // movie in a collection. The per-ID lock coalesces concurrent scrapes and first opens.
-    private static Images lookup(Context context, long id, CollectionsService service,
-                                 boolean refresh) throws IOException {
+    private static boolean needsLookup(Context context, long id) {
+        try (Cursor cursor = VideoDb.get(context).query(ScraperTables.MOVIE_COLLECTION_TABLE_NAME,
+                new String[]{MovieCollections.IMAGES_LOADED}, MovieCollections.ID + "=?",
+                new String[]{Long.toString(id)}, null, null, null)) {
+            return !cursor.moveToFirst() || cursor.getInt(0) == 0;
+        }
+    }
+
+    /** Fetch before saving a new movie, but wait for the collection owner to exist before writing. */
+    public static MovieCollectionImages scrape(Context context, long id, CollectionsService service, boolean refresh) {
         if (id <= 0 || id > Integer.MAX_VALUE) return null;
-        locks.lock(id);
-        try (CollectionArtworkCache cache = new CollectionArtworkCache(context)) {
-            if (!refresh) {
-                try {
-                    if (cache.contains(id)) return service == null ? cache.read(id) : null;
-                } catch (SQLiteException e) {
-                    Log.w(TAG, "Cannot read collection artwork cache (" + e.getClass().getSimpleName() + ")");
-                }
-            }
-            // No transaction spans the network request. Request all languages as the chooser
-            // ranks them locally, including when the preferred language changes later.
+        try {
+            if (!refresh && !needsLookup(context, id)) return null;
+        } catch (RuntimeException e) {
+            // Optional artwork must never prevent the movie itself from being scraped.
+            Log.w(TAG, "Cannot check collection artwork (" + e.getClass().getSimpleName() + ")");
+            return null;
+        }
+        return fetch(context, id, service);
+    }
+
+    private static MovieCollectionImages fetch(Context context, long id, CollectionsService service) {
+        try {
             if (service == null) service = MovieScraper3.getCollectionService(context);
             Response<Images> response = service.images((int) id, null).execute();
             if (!response.isSuccessful()) {
                 if (response.errorBody() != null) response.errorBody().close();
-                throw new IOException("Collection images request failed with HTTP " + response.code());
+                Log.w(TAG, "Collection images request failed with HTTP " + response.code());
+                return null;
             }
             Images images = response.body();
             if (images == null || (images.id != null && images.id.longValue() != id)
                     || !validList(images.posters) || !validList(images.backdrops)) {
-                throw new IOException("Incomplete collection images response");
+                return null;
             }
-            try {
-                cache.replace(id, images);
-            } catch (SQLiteException e) {
-                Log.w(TAG, "Cannot cache collection artwork (" + e.getClass().getSimpleName() + ")");
-            }
-            return images;
-        } finally {
-            locks.unlock(id);
+            return fromImages(images, Scraper.getLanguage(context));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Collection artwork unavailable (" + e.getClass().getSimpleName() + ")");
+            return null;
         }
     }
 
@@ -106,33 +123,105 @@ public class MovieCollectionImages {
         return true;
     }
 
+    // Large collections can exceed the provider's batch yield threshold. Commit both lists and
+    // the completion marker in one short transaction on the shared media database.
+    public void save(Context context, long id) {
+        try {
+            SQLiteDatabase db = VideoDb.get(context);
+            db.beginTransactionNonExclusive();
+            try {
+                String[] args = {Long.toString(id)};
+                ContentValues loaded = new ContentValues();
+                loaded.put(MovieCollections.IMAGES_LOADED, 1);
+                if (db.update(ScraperTables.MOVIE_COLLECTION_TABLE_NAME, loaded,
+                        MovieCollections.ID + "=?", args) != 1) return;
+                saveList(db, id, ScraperTables.COLLECTION_POSTERS_TABLE_NAME, MovieCollections.POSTER_ID,
+                        ScraperImage.Type.COLLECTION_POSTER, posters);
+                saveList(db, id, ScraperTables.COLLECTION_BACKDROPS_TABLE_NAME, MovieCollections.BACKDROP_ID,
+                        ScraperImage.Type.COLLECTION_BACKDROP, backdrops);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot store collection artwork (" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static void saveList(SQLiteDatabase db, long id, String table, String selected,
+                                 ScraperImage.Type type, List<ScraperImage> images) {
+        // NULL positions are local/default images. Retain them and any current selection.
+        db.execSQL("UPDATE " + table + " SET image_position=-1 WHERE m_coll_id=? AND image_position IS NOT NULL",
+                new Object[]{id});
+        int position = 0;
+        for (ScraperImage image : images) {
+            ContentValues values = new ContentValues();
+            values.put(MovieCollections.IMAGE_LANGUAGE, image.getLanguage());
+            values.put(MovieCollections.IMAGE_POSITION, position++);
+            if (db.update(table, values, "m_coll_id=? AND " + type.largeUrlColumn + "=?",
+                    new String[]{Long.toString(id), image.getLargeUrl()}) == 0) {
+                values.putAll(image.toContentValues(id));
+                db.insertOrThrow(table, null, values);
+            }
+        }
+        db.delete(table, "m_coll_id=? AND image_position=-1 AND NOT EXISTS (SELECT 1 FROM movie_collection c"
+                        + " WHERE c.m_coll_id=? AND c." + selected + "=" + table + "._id)",
+                new String[]{Long.toString(id), Long.toString(id)});
+    }
+
+    private static void read(Context context, long id, ScraperImage.Type type, String language,
+                             List<ScraperImage> result) {
+        try (Cursor cursor = context.getContentResolver().query(type.baseUri, null, MovieCollections.ID + "=?",
+                new String[]{Long.toString(id)}, "image_position, _id")) {
+            if (cursor == null) return;
+            int languageColumn = cursor.getColumnIndexOrThrow(MovieCollections.IMAGE_LANGUAGE);
+            while (cursor.moveToNext()) {
+                ScraperImage image = ScraperImage.fromCursor(cursor, type);
+                image.setLanguage(cursor.getString(languageColumn));
+                if (image.getLargeFileF() != null && !image.getLargeFileF().isFile()) image.setLargeFile(null);
+                if (image.getLargeFile() != null || image.getLargeUrl() != null) result.add(image);
+            }
+        }
+        result.sort((a, b) -> Integer.compare(priority(a, language), priority(b, language)));
+    }
+
+    private static int priority(ScraperImage image, String language) {
+        return ImageUtils.Image.languagePriority(image.getLanguage(), language);
+    }
+
     static MovieCollectionImages fromImages(Images images, String language) {
         MovieCollectionImages result = new MovieCollectionImages();
-        if (images == null) return result;
-        for (String path : paths(images.posters, language)) {
-            ScraperImage image = new ScraperImage(ScraperImage.Type.COLLECTION_POSTER, null);
-            image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W342));
-            image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W92));
-            result.posters.add(image);
-        }
-        for (String path : paths(images.backdrops, language)) {
-            ScraperImage image = new ScraperImage(ScraperImage.Type.COLLECTION_BACKDROP, null);
-            image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W1280));
-            image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W300));
-            result.backdrops.add(image);
+        if (images != null) {
+            result.posters.addAll(convert(images.posters, language, true));
+            result.backdrops.addAll(convert(images.backdrops, language, false));
         }
         return result;
     }
 
-    private static Iterable<String> paths(List<Image> images, String language) {
-        List<ImageUtils.Image> ranked = new ArrayList<>();
+    private static List<ScraperImage> convert(List<Image> images, String language, boolean poster) {
+        Map<String, ScraperImage> unique = new LinkedHashMap<>();
         if (images != null) {
-            for (Image image : images) {
-                if (image == null || image.file_path == null || !image.file_path.startsWith("/")) continue;
-                ranked.add(new ImageUtils.Image(image.file_path, image.iso_639_1, language, ranked.size()));
+            for (Image entry : images) {
+                if (entry == null || entry.file_path == null || !entry.file_path.startsWith("/")) continue;
+                String path = entry.file_path;
+                ScraperImage image = new ScraperImage(poster ? ScraperImage.Type.COLLECTION_POSTER
+                        : ScraperImage.Type.COLLECTION_BACKDROP, null);
+                image.setLanguage(entry.iso_639_1);
+                ScraperImage previous = unique.get(path);
+                if (previous != null && priority(previous, language) <= priority(image, language)) continue;
+                if (poster) {
+                    image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W342));
+                    image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.PosterSize.W92));
+                } else {
+                    image.setLargeUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W1280));
+                    image.setThumbUrl(ImageConfiguration.getUrl(path, ImageConfiguration.BackdropSize.W300));
+                }
+                unique.put(path, image);
             }
         }
-        return new LinkedHashSet<>(ImageUtils.getSortedPaths(ranked));
+        List<ScraperImage> result = new ArrayList<>(unique.values());
+        result.sort((a, b) -> Integer.compare(priority(a, language), priority(b, language)));
+        return result;
     }
 
     public static void downloadCollectionImage(MovieTags tag,

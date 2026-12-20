@@ -40,28 +40,24 @@ also backfilled to `und`.
 
 ### Saga posters and backdrops
 
-When an online movie match belongs to a collection, `MovieScraper3` asks
-`MovieCollectionImages` to cache the collection's artwork. The first cache miss
-fetches `/collection/{id}/images` without a language filter. Other movies in
-the same saga reuse that result. Concurrent requests for the same TMDb
-collection ID share the lookup. A confirmed manual movie refresh or
-**Rescrape collections** requests fresh artwork metadata.
+When an online movie match belongs to a saga, `MovieScraper3` requests
+`/collection/{id}/images` if its artwork list is missing. `MovieTags.save`
+saves the images after the movie and saga exist. A confirmed manual movie
+refresh or **Rescrape collections** requests fresh artwork metadata.
 
-The [collection artwork cache](DATABASE_UPDATE.md#collection-artwork-cache)
-stores paths and language tags. The chooser ranks the preferred language first
-and removes duplicate paths separately for posters and backdrops. A language
-change can reorder the list without fetching it again. The scraper downloads
-only the default artwork. The UI loads thumbnails as needed and downloads
-the full image for preview or selection.
+The [v66 artwork tables](DATABASE_UPDATE.md#11-version-66-saga-artwork)
+store URLs, language tags, display order and downloaded paths. The chooser
+prioritizes the preferred language and deduplicates posters and backdrops
+separately. Changing the language can reorder the list offline. The scraper
+downloads the default artwork. The UI loads thumbnails on demand and fetches
+full images for previews and selections.
 
 TV and phone show the local details immediately. Opening a saga from an older
-library, an NFO import or a cleared cache fills in the missing list in the
-background. No bulk rescrape is needed. A complete response with two empty
-lists is cached. A failed or incomplete lookup leaves any previous lists
-intact and a cache miss can be retried on the next visit. Refreshing a
-collection preserves its selected poster and backdrop independently. If a
-selected TMDb file is missing, the collection refresh retries that image
-even when TMDb has since changed the default.
+library or an NFO import fetches missing alternatives in the background.
+A complete response with two empty lists counts as loaded. Failed and partial
+lookups leave the previous lists intact. A refresh retains the selected
+images even if TMDb no longer lists them. A collection refresh also retries
+missing selected TMDb files even when the default has changed.
 
 ### Series run persistence
 

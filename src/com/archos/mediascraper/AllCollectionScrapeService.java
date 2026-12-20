@@ -288,7 +288,8 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
             while (cursor.moveToNext() && isForeground) {
                 long collectionId = cursor.getLong(0);
                 if (log.isDebugEnabled()) log.debug("handleCursor: scraping {}", collectionId);
-                MovieCollectionImages.cacheForScrape(this, collectionId, collections, true);
+                MovieCollectionImages images = MovieCollectionImages.scrape(this, collectionId, collections, true);
+                if (images != null) images.save(this, collectionId);
                 CollectionResult collectionResult = MovieCollection.getInfo(collectionId, language, collections);
 
                 if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {

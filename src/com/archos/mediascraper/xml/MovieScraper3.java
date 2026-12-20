@@ -571,8 +571,9 @@ public class MovieScraper3 extends BaseScraper2 {
         if (tag.getCollectionId() > 0) {
             CollectionsService collections = refreshSourceMetadata
                     ? requestTmdb.collectionService() : getCollectionService();
-            // Known sagas can predate the artwork cache. Only the first movie needs a lookup.
-            MovieCollectionImages.cacheForScrape(mContext, tag.getCollectionId(), collections, refreshSourceMetadata);
+            // Existing sagas may have only a selected image until their first lookup.
+            tag.setCollectionImages(MovieCollectionImages.scrape(mContext, tag.getCollectionId(),
+                    collections, refreshSourceMetadata));
             if (!isCollectionAlreadyKnown(tag.getCollectionId(), mContext)) {
                 CollectionResult collectionResult = MovieCollection.getInfo(tag.getCollectionId(), language, collections);
                 if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {

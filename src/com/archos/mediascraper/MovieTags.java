@@ -36,6 +36,7 @@ import com.archos.mediacenter.utils.ISO639codes;
 import com.archos.mediascraper.ScraperImage.Type;
 
 
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.SearchMovieResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -135,6 +136,9 @@ public class MovieTags extends VideoTags {
     }
 
     public String getTitleLanguage() { return mTitleLanguage; }
+
+    private MovieCollectionImages collectionImages;
+    public void setCollectionImages(MovieCollectionImages images) { collectionImages = images; }
 
     protected int mCollectionId = -1;
     public void setCollectionId(int collectionId) { mCollectionId = collectionId; }
@@ -375,6 +379,9 @@ public class MovieTags extends VideoTags {
             ContentProviderResult[] results = cr.applyBatch(ScraperStore.AUTHORITY, allOperations);
             if (results != null && results.length > 0) {
                 result = ContentUris.parseId(results[0].uri);
+                if (collectionImages != null && mCollectionId > 0) {
+                    collectionImages.save(context, mCollectionId);
+                }
             }
         } catch (RemoteException | OperationApplicationException e) {
             log.error("Exception", e);
