@@ -533,6 +533,8 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                     "movie_backdrops:m_bd_large_file", "movie_backdrops:m_bd_thumb_file",
                     "show_posters:s_po_large_file", "show_posters:s_po_thumb_file",
                     "show_backdrops:s_bd_large_file", "show_backdrops:s_bd_thumb_file",
+                    "movie_collection_posters:m_coll_po_large_file", "movie_collection_posters:m_coll_po_thumb_file",
+                    "movie_collection_backdrops:m_coll_bd_large_file", "movie_collection_backdrops:m_coll_bd_thumb_file",
                     "movie_collection:m_coll_po_large_file", "movie_collection:m_coll_bd_large_file",
                     "movie_collection:m_coll_po_thumb_file", "movie_collection:m_coll_bd_thumb_file"
             };

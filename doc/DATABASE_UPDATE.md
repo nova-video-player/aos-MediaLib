@@ -463,23 +463,35 @@ or last air date counts as a base-info change so a rescrape records that a
 series ended. The columns are not exposed by the `video` view; details screens
 read them through `TagsFactory.buildShowTags()`.
 
-## Collection artwork cache
+## 11. Version 66: saga artwork
 
-The selected saga poster and backdrop remain in the existing `movie_collection`
-columns in `media.db`. These selections travel with library backups. The
-[scraper](SCRAPE.md#saga-posters-and-backdrops) can reconstruct the alternative
-images from a TMDb collection ID, so adding the chooser leaves
-`VideoOpenHelper.DATABASE_VERSION` at 65.
+Version 66 adds `movie_collection_posters` and `movie_collection_backdrops`
+to `media.db`. Each image belongs to one `movie_collection.m_coll_id`.
+The URL and file uniqueness constraints on these tables include the owner.
+The upgrade rebuilds `movie_collection` in v65 column order, replacing
+global file uniqueness with ordinary indexes. Two sagas can therefore
+select the same file independently. The indexes support the import
+service's shared-file protection checks. The step restores the sort
+index, the v61 cleanup triggers and the v64 video view after the rebuild.
 
-`CollectionArtworkCache` owns a separate `collection-artwork.db` under the app
-cache directory. Its two tables, `movie_collection_posters` and
-`movie_collection_backdrops`, hold ordered TMDb paths and language tags.
-The `collections` table records completed lookups, including empty results.
-All three are updated in one transaction after the response has arrived.
-Clearing this cache or rebuilding it on a cache schema change is safe.
-Restoring a library requires no cache restore or migration.
+The upgrade copies each existing poster and backdrop into its own row,
+including partial entries with only a local path, URL or thumbnail. It sets
+`m_coll_poster_id` and `m_coll_backdrop_id` to the corresponding rows. An
+absent image leaves its ID NULL. The existing `m_coll_po_*` and `m_coll_bd_*`
+columns remain available to legacy readers. Selection updates the artwork
+row and these columns together through the provider.
 
-## 11. Pre-commit checklist
+`m_coll_images_loaded` starts at zero. Only a successful complete
+[artwork lookup](SCRAPE.md#saga-posters-and-backdrops) sets it to one.
+The upgrade performs no network access. Removing the last movie deletes
+its collection through the v61 triggers. Foreign keys then cascade to the
+artwork rows, whose delete triggers queue the files for normal cleanup.
+
+An in-place upgrade from v65 preserves existing selections. Library backup
+import separately requires a matching database version. Export a new backup
+after upgrading before restoring to another v66 installation.
+
+## 12. Pre-commit checklist
 
 - [ ] New step gated `if (oldVersion < N && newVersion >= N)`.
 - [ ] No released migration's intended result was changed; any compatibility

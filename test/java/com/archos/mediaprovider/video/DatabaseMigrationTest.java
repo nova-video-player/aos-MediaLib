@@ -192,6 +192,67 @@ public class DatabaseMigrationTest {
     }
 
     @Test
+    public void testMigrationV66PreservesCollectionArtworkAndOwnership() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "test_migration_v66.db";
+        String fresh = "test_fresh_v66.db";
+        context.deleteDatabase(name);
+        context.deleteDatabase(fresh);
+        try (VideoOpenHelper old = new VideoOpenHelper(context, name, 65)) {
+            SQLiteDatabase db = old.getWritableDatabase();
+            assertFalse(columnExists(db, "movie_collection", "m_coll_poster_id"));
+            assertFalse(columnExists(db, "movie_collection_posters", "_id"));
+            db.execSQL("INSERT INTO movie_collection(m_coll_id,m_coll_name,m_coll_po_large_url,"
+                    + "m_coll_po_thumb_url,m_coll_bd_large_file,m_coll_bd_thumb_file) VALUES "
+                    + "(10,'A','shared','thumb','wide.jpg','small.jpg'),"
+                    + "(20,'B','shared',NULL,NULL,NULL),(30,'C',NULL,NULL,NULL,NULL)");
+            db.execSQL("INSERT INTO files(_id,remote_id,_data) VALUES(5,5,'/movie.mkv')");
+            db.execSQL("INSERT INTO movie(_id,video_id,name_movie,m_coll_id) VALUES(6,5,'Movie',10)");
+        }
+        try (VideoOpenHelper upgraded = new VideoOpenHelper(context, name, 66);
+             VideoOpenHelper created = new VideoOpenHelper(context, fresh, 66)) {
+            SQLiteDatabase db = upgraded.getWritableDatabase();
+            SQLiteDatabase other = created.getWritableDatabase();
+            assertEquals(66, db.getVersion());
+            String schema = "SELECT group_concat(sql, '|') FROM (SELECT sql FROM sqlite_master "
+                    + "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name)";
+            assertEquals(querySingleString(other, schema), querySingleString(db, schema));
+            assertEquals("2", querySingleString(db, "SELECT count(DISTINCT c.m_coll_poster_id) "
+                    + "FROM movie_collection c JOIN movie_collection_posters p ON c.m_coll_poster_id=p._id "
+                    + "AND c.m_coll_id=p.m_coll_id WHERE p.m_coll_po_large_url='shared'"));
+            assertEquals("A:thumb:wide.jpg:small.jpg", querySingleString(db,
+                    "SELECT c.m_coll_name||':'||p.m_coll_po_thumb_url||':'||b.m_coll_bd_large_file||':'||b.m_coll_bd_thumb_file "
+                    + "FROM movie_collection c JOIN movie_collection_posters p ON p._id=c.m_coll_poster_id "
+                    + "JOIN movie_collection_backdrops b ON b._id=c.m_coll_backdrop_id WHERE c.m_coll_id=10"));
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_images_loaded=0"));
+            assertEquals("1", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_id=30 "
+                    + "AND m_coll_poster_id IS NULL AND m_coll_backdrop_id IS NULL"));
+            // Rebuilding the collection table must leave the video view queryable.
+            try (Cursor ignored = db.rawQuery("SELECT * FROM video LIMIT 0", null)) {
+                assertTrue(ignored.getColumnCount() > 0);
+            }
+            db.execSQL("UPDATE movie_collection SET m_coll_po_large_file='same.jpg' WHERE m_coll_id IN (10,20)");
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_po_large_file='same.jpg'"));
+            db.execSQL("INSERT OR IGNORE INTO movie_collection_posters(m_coll_id,m_coll_po_large_url) VALUES(10,'shared')");
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection_posters"));
+            db.execSQL("INSERT INTO movie_collection_posters(m_coll_id,m_coll_po_large_file) "
+                    + "VALUES(10,'alternative.jpg'),(20,'alternative.jpg')");
+            db.execSQL("DELETE FROM movie WHERE _id=6");
+            assertEquals("0", querySingleString(db, "SELECT count(*) FROM movie_collection_posters WHERE m_coll_id=10"));
+            assertEquals("0", querySingleString(db, "SELECT count(*) FROM movie_collection_backdrops"));
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection_posters WHERE m_coll_id=20"));
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM delete_files "
+                    + "WHERE name IN ('wide.jpg','small.jpg','alternative.jpg')"));
+            assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
+            assertEquals(0, foreignKeyViolationCount(db));
+            assertEquals(0, getWritableSchema(db));
+        } finally {
+            context.deleteDatabase(name);
+            context.deleteDatabase(fresh);
+        }
+    }
+
+    @Test
     public void testMigrationV65AddsShowRunColumnsAsUnknown() {
         Context context = ApplicationProvider.getApplicationContext();
         String dbName = "test_migration_v65.db";

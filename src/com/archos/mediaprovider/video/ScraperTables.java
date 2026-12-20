@@ -1195,6 +1195,8 @@ public final class ScraperTables {
     private static final String DROP_SHOW_BACKDROPS_DELETE_TRIGGER =
             "DROP TRIGGER IF EXISTS " + SHOW_BACKDROPS_TABLE_NAME + "_delete";
 
+    public static final String COLLECTION_POSTERS_TABLE_NAME = "movie_collection_posters";
+    public static final String COLLECTION_BACKDROPS_TABLE_NAME = "movie_collection_backdrops";
     public static final String MOVIE_COLLECTION_TABLE_NAME = "movie_collection";
     private static final String CREATE_MOVIE_COLLECTION_TABLE =
             "CREATE TABLE " + MOVIE_COLLECTION_TABLE_NAME + " ( \n" +
@@ -1585,6 +1587,69 @@ public final class ScraperTables {
             db.execSQL("ALTER TABLE " + SHOW_TABLE_NAME + " ADD COLUMN " +
                     ScraperStore.Show.STATUS + " TEXT DEFAULT (NULL)");
         }
+        if (toVersion == 66) {
+            rebuildCollectionsTo66(db);
+            db.execSQL("ALTER TABLE movie_collection ADD COLUMN m_coll_images_loaded INTEGER NOT NULL DEFAULT 0");
+            addCollectionArtworkTo66(db, COLLECTION_POSTERS_TABLE_NAME, "m_coll_po_", "m_coll_poster_id");
+            addCollectionArtworkTo66(db, COLLECTION_BACKDROPS_TABLE_NAME, "m_coll_bd_", "m_coll_backdrop_id");
+        }
+    }
+
+    // A URL maps to one file on disk. Global UNIQUE constraints on the selected paths
+    // would silently ignore an update when a second saga selects that same image.
+    private static void rebuildCollectionsTo66(SQLiteDatabase db) {
+        SQLiteUtils.dropTriggersCompat(db, "movie_delete", "movie_collection_reference_update",
+                "movie_collection_delete");
+        // SQLiteUtils.alterTable copies by position. Keep the exact v65 column order.
+        SQLiteUtils.alterTable(db, MOVIE_COLLECTION_TABLE_NAME, "CREATE TABLE movie_collection ("
+                + "m_coll_id INTEGER PRIMARY KEY NOT NULL, m_coll_name TEXT, m_coll_description TEXT,"
+                + "m_coll_po_large_url TEXT, m_coll_po_large_file TEXT,"
+                + "m_coll_bd_large_url TEXT, m_coll_bd_large_file TEXT,"
+                + "m_coll_po_thumb_url TEXT, m_coll_po_thumb_file TEXT,"
+                + "m_coll_bd_thumb_url TEXT, m_coll_bd_thumb_file TEXT,"
+                + "m_coll_sort_name TEXT NOT NULL DEFAULT '')");
+        db.execSQL("CREATE INDEX idx_coll_sort_name ON movie_collection(m_coll_sort_name COLLATE LOCALIZED)");
+        for (String column : new String[]{"m_coll_po_large_file", "m_coll_po_thumb_file",
+                "m_coll_bd_large_file", "m_coll_bd_thumb_file"}) {
+            db.execSQL("CREATE INDEX " + column + "_idx ON movie_collection(" + column + ")");
+        }
+        db.execSQL(MOVIE_DELETE_TRIGGER_CREATE_v3);
+        db.execSQL(MOVIE_COLLECTION_REFERENCE_UPDATE_TRIGGER_CREATE);
+        db.execSQL(MOVIE_COLLECTION_DELETE_TRIGGER_CREATE);
+    }
+
+    /** Keep the existing selected paths for old readers. A v65 selection is not a full TMDb list. */
+    private static void addCollectionArtworkTo66(SQLiteDatabase db, String table, String prefix, String selected) {
+        String large = prefix + "large_file";
+        String thumb = prefix + "thumb_file";
+        String url = prefix + "large_url";
+        String thumbUrl = prefix + "thumb_url";
+        db.execSQL("CREATE TABLE IF NOT EXISTS " + table + " ("
+                + "_id INTEGER PRIMARY KEY, m_coll_id INTEGER NOT NULL REFERENCES movie_collection(m_coll_id)"
+                + " ON DELETE CASCADE ON UPDATE CASCADE,"
+                + large + " TEXT," + thumb + " TEXT," + url + " TEXT," + thumbUrl + " TEXT,"
+                + "image_language TEXT, image_position INTEGER,"
+                + "UNIQUE(m_coll_id," + url + "), UNIQUE(m_coll_id," + large + "),"
+                + "UNIQUE(m_coll_id," + thumb + "))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS " + table + "_large_idx ON " + table + "(" + large + ")");
+        db.execSQL("CREATE INDEX IF NOT EXISTS " + table + "_thumb_idx ON " + table + "(" + thumb + ")");
+        db.execSQL("ALTER TABLE movie_collection ADD COLUMN " + selected + " INTEGER DEFAULT NULL REFERENCES "
+                + table + "(_id) ON DELETE SET NULL");
+        db.execSQL("CREATE INDEX IF NOT EXISTS " + selected + "_idx ON movie_collection(" + selected + ")");
+
+        // One row per existing owner, including URL-only, local-only and thumbnail-only artwork.
+        String columns = "m_coll_id," + large + "," + thumb + "," + url + "," + thumbUrl;
+        db.execSQL("INSERT INTO " + table + "(" + columns + ") SELECT " + columns + " FROM movie_collection"
+                + " WHERE COALESCE(NULLIF(" + large + ",''),NULLIF(" + url + ",''),NULLIF("
+                + thumb + ",''),NULLIF(" + thumbUrl + ",'')) IS NOT NULL");
+        db.execSQL("UPDATE movie_collection SET " + selected + "=(SELECT _id FROM " + table
+                + " WHERE " + table + ".m_coll_id=movie_collection.m_coll_id)");
+
+        // The import service checks all remaining owners before deleting a queued file.
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS " + table + "_delete AFTER DELETE ON " + table + " BEGIN "
+                + "INSERT INTO delete_files(name) SELECT OLD." + large + " WHERE OLD." + large + " IS NOT NULL;"
+                + "INSERT INTO delete_files(name) SELECT OLD." + thumb + " WHERE OLD." + thumb + " IS NOT NULL;"
+                + "END");
     }
 
     /**
