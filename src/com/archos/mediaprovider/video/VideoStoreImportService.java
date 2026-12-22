@@ -396,24 +396,19 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 }
                 break;
             case MESSAGE_IMPORT_INCR:
-                // Incremental import: runs while user may be active (bookmarks, watched state).
-                // Do not throttle notifications so user-visible updates remain responsive.
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_INCR");
-                doImport(false);
-                if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
-                break;
             case MESSAGE_IMPORT_FULL:
-                // Full import: long-running bulk write (startup or new storage). Throttle
-                // notifications to avoid flooding UI CursorLoaders with SQLite interrupted errors.
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_FULL");
-                VideoProvider.setImportInProgress(true);
+                boolean fullMode = msg.what == MESSAGE_IMPORT_FULL;
+                VideoProvider.ImportNotifications notifications = VideoProvider.beginImport(fullMode);
+                boolean completed = false;
                 try {
-                    doImport(true);
+                    doImport(fullMode, notifications);
+                    completed = true;
                 } finally {
-                    VideoProvider.setImportInProgress(false);
-                    // Unconditional refresh: covers both normal completion and partial writes
-                    // if doImport() throws after DB mutations have already occurred.
-                    getContentResolver().notifyChange(VideoStore.ALL_CONTENT_URI, null);
+                    VideoProvider.endImport();
+                    // A failed import may have committed partial writes before the exception.
+                    if (fullMode && (notifications.changed || !completed)) {
+                        getContentResolver().notifyChange(VideoStore.ALL_CONTENT_URI, null);
+                    }
                 }
                 if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
                 break;
@@ -451,7 +446,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     }
 
     /** starts import, fullMode decides which import implementation is used */
-    private void doImport(boolean fullMode) {
+    private void doImport(boolean fullMode, VideoProvider.ImportNotifications notifications) {
         if (log.isDebugEnabled()) log.debug("doImport: fullMode={}, notificationId={}", fullMode, NOTIFICATION_ID);
         if (! canReadExternalStorage(this)) {
             if (log.isDebugEnabled()) log.debug("doImport: no read permission : stop import");
@@ -473,12 +468,12 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         if (mCleanupCalled) return;
         // perform no longer possible delete_file and vob_insert db callbacks after incr or full import
         // this will also flush delete_files and vob_insert buffer tables
-        processDeleteFileAndVobCallback();
+        processDeleteFileAndVobCallback(notifications.changed);
         if (mCleanupCalled) return;
         ImportState.VIDEO.setDirty(false);
         if (log.isDebugEnabled()) log.debug("doImport: not dirty anymore");
         boolean autoScrapeEnabled = com.archos.mediascraper.AutoScrapeService.isEnable(this);
-        if (autoScrapeEnabled) LoaderUtils.setPostScanScrapePending(true);
+        if (autoScrapeEnabled && notifications.changed) LoaderUtils.setPostScanScrapePending(true);
         // notify all that we have new stuff
         Intent intent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FINISHED, null);
         intent.setPackage(ArchosUtils.getGlobalContext().getPackageName());
@@ -490,34 +485,50 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             if (log.isDebugEnabled()) log.debug("doImport: starting AutoScrapeService after scan completion");
             com.archos.mediascraper.AutoScrapeService.startService(this);
         }
-        if (!fullMode) LoaderUtils.notifyCategoryRowsIfReady(this);
+        if (!fullMode && notifications.changed) LoaderUtils.notifyCategoryRowsIfReady(this);
     }
 
-    private void processDeleteFileAndVobCallback() {
-        Cursor c = null;
-        VobHandler mVobHandler;
-        mVobHandler = new VobHandler(this);
-        VobUpdateCallback vobCb = new VobUpdateCallback(mVobHandler);
+    private void processDeleteFileAndVobCallback(boolean changed) {
         SQLiteDatabase db = VideoDb.get(this);
-        DeleteFileCallback delCb = new DeleteFileCallback();
-        String[] DeleteFileCallbackArgs = null;
-        String[] VobUpdateCallbackArgs = null;
-        int cCount = 0;
-
         try {
-            // tidy up the accumulated actor director writer studio genre piled up in v_.*_deletable tables in one shot during deletes
-            // it has been moved from scraperTables triggers here to gain in efficiency
-            db.execSQL("delete from actor where _id in (select _id from v_actor_deletable)");
+            // Previous or remote deletes can leave work even on an empty local import.
+            boolean deletes = DatabaseUtils.longForQuery(db,
+                    "SELECT EXISTS(SELECT 1 FROM delete_files)", null) != 0;
+            if (changed || deletes) pruneOrphanMetadata(db);
+            // Pruning can itself enqueue artwork. Never drain without protecting live files.
+            if (deletes || (changed && DatabaseUtils.longForQuery(db,
+                    "SELECT EXISTS(SELECT 1 FROM delete_files)", null) != 0)) {
+                processQueuedDeletes(db);
+            }
+            if (DatabaseUtils.longForQuery(db, "SELECT EXISTS(SELECT 1 FROM vob_insert)", null) != 0) {
+                processVobInserts(db);
+            }
+        } catch (SQLException | IllegalStateException e) {
+            log.error("Unable to process import queues", e);
+        }
+    }
+
+    static void pruneOrphanMetadata(SQLiteDatabase db) {
+        try {
+            // Stop at the first credit in each actor index. Joining all three credit
+            // tables first multiplies the rows for actors with many roles.
+            db.execSQL("DELETE FROM actor WHERE NOT EXISTS (SELECT 1 FROM plays_movie WHERE actor_plays=actor._id)"
+                    + " AND NOT EXISTS (SELECT 1 FROM plays_show WHERE actor_plays=actor._id)"
+                    + " AND NOT EXISTS (SELECT 1 FROM guests WHERE actor_guests=actor._id)");
             db.execSQL("delete from director where _id in (select _id from v_director_deletable)");
             db.execSQL("delete from writer where _id in (select _id from v_writer_deletable)");
             db.execSQL("delete from studio where _id in (select _id from v_studio_deletable)");
             db.execSQL("delete from genre where _id in (select _id from v_genre_deletable)");
         } catch (SQLException | IllegalStateException e) {
             log.error("processDeleteFileAndVobCallback: SQLException or IllegalStateException",e);
-        } finally {
-            if (c != null) c.close();
         }
+    }
 
+    private void processQueuedDeletes(SQLiteDatabase db) {
+        Cursor c = null;
+        DeleteFileCallback delCb = new DeleteFileCallback();
+        String[] DeleteFileCallbackArgs;
+        int cCount;
         // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
         // note that the db is being modified during import
         // The goal here is to remove from delete_files table all files that are still referenced in the database
@@ -643,6 +654,13 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             }
         }
 
+    }
+
+    private void processVobInserts(SQLiteDatabase db) {
+        Cursor c = null;
+        VobUpdateCallback vobCb = new VobUpdateCallback(new VobHandler(this));
+        String[] VobUpdateCallbackArgs;
+        int cCount;
         // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
         // note that the db is being modified during import
         while (isForeground) {
@@ -661,12 +679,9 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                     if (log.isTraceEnabled()) log.trace("processDeleteFileAndVobCallback: vob_insert {} path {}", id, path);
                     VobUpdateCallbackArgs = new String[] {path};
                     vobCb.callback(VobUpdateCallbackArgs);
-                    // purge the db: delete row even if file delete callback fails (file deletion could be handled elsewhere
                     try {
-                        if (path == null)
-                            db.execSQL("DELETE FROM delete_files WHERE _id=" + String.valueOf(id));
-                        else
-                            db.execSQL("DELETE FROM vob_insert WHERE _id=" + String.valueOf(id) + " AND name='" + path + "'");
+                        if (path == null) db.delete("vob_insert", "_id=? AND name IS NULL", new String[]{String.valueOf(id)});
+                        else db.delete("vob_insert", "_id=? AND name=?", new String[]{String.valueOf(id), path});
                     } catch (SQLException sqlE) {
                         log.error("processDeleteFileAndVobCallback: SQLException", sqlE);
                     }

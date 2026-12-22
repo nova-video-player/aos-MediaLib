@@ -210,7 +210,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
     }
 
     private static void clearPostScanPendingIfNoWorker(Context context) {
-        if (sScrapeWorker.get() == null) {
+        if (sScrapeWorker.get() == null && LoaderUtils.mPostScanScrapePending) {
             LoaderUtils.clearPostScanScrapePending(context);
         }
     }
@@ -1241,8 +1241,12 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             sRescanOnlyNotFound = false;
                             //Global Scrape in Progress, so the browser can skip thumbs in scrape and not waste space in storage
                             LoaderUtils.setScrapeInProgress(false);
+                            boolean wasBulk = LoaderUtils.mBulkScrapeInProgress;
                             LoaderUtils.setBulkScrapeInProgress(false);
-                            LoaderUtils.clearPostScanScrapePending(AutoScrapeService.this);
+                            // An empty retry after an unchanged import has nothing to invalidate.
+                            if (wasBulk || savedMetadata || LoaderUtils.mPostScanScrapePending) {
+                                LoaderUtils.clearPostScanScrapePending(AutoScrapeService.this);
+                            }
 
                             // Earlier saves still need a sync if a later round is empty or interrupted.
                             if (savedMetadata) {

@@ -80,7 +80,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -117,38 +116,43 @@ public class VideoProvider extends ContentProvider implements DefaultLifecycleOb
     // are synchronous on that thread, so the ThreadLocal marker applies to the noisy bulkInsert,
     // applyBatch, and direct update/delete paths. Writes from other threads (player, bookmarks,
     // watched state, VobHandler's own HandlerThread) are never throttled.
-    // VideoStoreImportService fires one final unconditional notification after doImport().
-    private static final ThreadLocal<Boolean> sIsImportThread = new ThreadLocal<>();
-    private static final AtomicLong sLastContentNotifyMs = new AtomicLong(0);
-    private static final long IMPORT_NOTIFY_THROTTLE_MS = 10000;
+    // Record actual provider writes, including visibility and metadata edits that
+    // leave the number of files unchanged. Incremental imports still notify immediately.
+    static final class ImportNotifications {
+        final boolean throttle;
+        boolean changed;
+        long lastNotifyMs = SystemClock.elapsedRealtime();
 
-    /**
-     * Called by VideoStoreImportService on the import handler thread around the full doImport()
-     * body. Setting true marks the current thread and seeds the throttle window so the very first
-     * import write is also deferred. Setting false clears the mark and resets the timestamp.
-     */
-    public static void setImportInProgress(boolean inProgress) {
-        if (inProgress) {
-            sIsImportThread.set(Boolean.TRUE);
-            sLastContentNotifyMs.set(SystemClock.elapsedRealtime());
-        } else {
-            sIsImportThread.remove();
-            sLastContentNotifyMs.set(0);
+        ImportNotifications(boolean throttle) {
+            this.throttle = throttle;
+        }
+
+        boolean shouldNotify() {
+            changed = true;
+            if (!throttle) return true;
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastNotifyMs < IMPORT_NOTIFY_THROTTLE_MS) return false;
+            lastNotifyMs = now;
+            return true;
         }
     }
 
+    private static final long IMPORT_NOTIFY_THROTTLE_MS = 10000;
+    private static final ThreadLocal<ImportNotifications> sImport = new ThreadLocal<>();
+
+    static ImportNotifications beginImport(boolean fullMode) {
+        ImportNotifications notifications = new ImportNotifications(fullMode);
+        sImport.set(notifications);
+        return notifications;
+    }
+
+    static void endImport() {
+        sImport.remove();
+    }
+
     private void notifyAllContentUri() {
-        if (Boolean.TRUE.equals(sIsImportThread.get())) {
-            long now = SystemClock.elapsedRealtime();
-            long last = sLastContentNotifyMs.get();
-            if (now - last < IMPORT_NOTIFY_THROTTLE_MS) {
-                return;
-            }
-            // Only one thread wins the CAS; others see the updated timestamp and skip.
-            if (!sLastContentNotifyMs.compareAndSet(last, now)) {
-                return;
-            }
-        }
+        ImportNotifications notifications = sImport.get();
+        if (notifications != null && !notifications.shouldNotify()) return;
         mCr.notifyChange(VideoStore.ALL_CONTENT_URI, null);
     }
 
