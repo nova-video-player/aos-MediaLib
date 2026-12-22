@@ -63,6 +63,19 @@ public class AutoScrapeServiceNetworkScanTest {
                 .commit();
     }
 
+    @Test
+    public void reuseMetadataIsOptInEvenBeforeSettingsAreOpened() {
+        android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(application);
+        String key = AutoScrapeService.KEY_SCRAPE_FROM_DB;
+        prefs.edit().remove(key).apply();
+        assertFalse(AutoScrapeService.shouldScrapeFromDatabase(application));
+        assertFalse(prefs.contains(key));
+        prefs.edit().putBoolean(key, true).apply();
+        assertTrue(AutoScrapeService.shouldScrapeFromDatabase(application));
+        prefs.edit().putBoolean(key, false).apply();
+        assertFalse(AutoScrapeService.shouldScrapeFromDatabase(application));
+    }
+
     @After
     public void tearDown() {
         AutoScrapeService.resetNetworkScanCount();

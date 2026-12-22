@@ -759,6 +759,12 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
         return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(AutoScrapeService.KEY_ENABLE_AUTO_SCRAP, true);
     }
 
+    // A first scan can run before either settings UI has persisted any defaults.
+    static boolean shouldScrapeFromDatabase(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(KEY_SCRAPE_FROM_DB,
+                context.getResources().getBoolean(R.bool.scrape_from_database_default));
+    }
+
     public class AutoScraperBinder extends Binder {
         public AutoScrapeService getService(){
             return AutoScrapeService.this;
@@ -791,7 +797,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                         LoaderUtils.setScrapeInProgress(true);
 
                         //Init vars we need for the scrape.
-                        boolean shouldScrapeFromDB = PreferenceManager.getDefaultSharedPreferences(AutoScrapeService.this).getBoolean(AutoScrapeService.KEY_SCRAPE_FROM_DB,true);
+                        boolean shouldScrapeFromDB = shouldScrapeFromDatabase(AutoScrapeService.this);
                         NfoWriter.ExportContext exportContext = null;
                         if (NfoWriter.isNfoAutoExportEnabled(AutoScrapeService.this))
                             exportContext = new NfoWriter.ExportContext();
