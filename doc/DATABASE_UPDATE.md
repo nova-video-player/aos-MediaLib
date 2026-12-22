@@ -491,7 +491,30 @@ An in-place upgrade from v65 preserves existing selections. Library backup
 import separately requires a matching database version. Export a new backup
 after upgrading before restoring to another v66 installation.
 
-## 12. Pre-commit checklist
+## 12. Version 67 library indexes
+
+Version 67 adds four indexes to `media.db`. The modern TV grids and their
+category lists share them. No table, view or trigger is rebuilt.
+
+| Index | Queries it supports |
+| --- | --- |
+| `idx_movie_grid` | All Movies, animation movies, year, rating, initial, genre and selected movie IDs |
+| `idx_movie_saga_grid` | Grouping movies by collection, including animation sagas |
+| `idx_episode_grid` | Series eligibility, season and episode counts, and weekly air dates |
+| `idx_files_grid` | File visibility, watched state and latest addition date for those aggregates |
+
+Before building the indexes the upgrade reconciles `cover_movie` and
+`backdrop_movie` with the selected image IDs. Different copies of a film
+can share an image. If no selected file exists the legacy path is preserved.
+Keep paths and IDs together when changing artwork. The grids read the paths
+directly and look up a selected image only when the path is missing.
+
+The queries use `INDEXED BY` to avoid reading large metadata rows via
+single-column indexes. Keep the saga index unrestricted. SQLite 3.8.6 can
+reject a forced partial index even when the query includes the predicate.
+Test the indexed and unhinted queries together when changing these indexes.
+
+## 13. Pre-commit checklist
 
 - [ ] New step gated `if (oldVersion < N && newVersion >= N)`.
 - [ ] No released migration's intended result was changed; any compatibility

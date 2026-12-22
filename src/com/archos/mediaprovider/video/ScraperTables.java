@@ -1593,6 +1593,36 @@ public final class ScraperTables {
             addCollectionArtworkTo66(db, COLLECTION_POSTERS_TABLE_NAME, "m_coll_po_", "m_coll_poster_id");
             addCollectionArtworkTo66(db, COLLECTION_BACKDROPS_TABLE_NAME, "m_coll_bd_", "m_coll_backdrop_id");
         }
+        if (toVersion == 67) {
+            addLibraryGridIndexes(db);
+        }
+    }
+
+    private static void addLibraryGridIndexes(SQLiteDatabase db) {
+        // MovieTags and ScraperImage maintain these paths alongside the selected IDs.
+        // Match the old grid's selected-image precedence, including selections shared
+        // across versions of a film. Keep the legacy path if the image has no file.
+        db.execSQL("UPDATE movie SET cover_movie=(SELECT m_po_large_file FROM movie_posters"
+                + " WHERE _id=movie.m_poster_id) WHERE EXISTS (SELECT 1 FROM movie_posters"
+                + " WHERE _id=movie.m_poster_id AND m_po_large_file IS NOT NULL"
+                + " AND m_po_large_file IS NOT movie.cover_movie)");
+        db.execSQL("UPDATE movie SET backdrop_movie=(SELECT m_bd_large_file FROM movie_backdrops"
+                + " WHERE _id=movie.m_backdrop_id) WHERE EXISTS (SELECT 1 FROM movie_backdrops"
+                + " WHERE _id=movie.m_backdrop_id AND m_bd_large_file IS NOT NULL"
+                + " AND m_bd_large_file IS NOT movie.backdrop_movie)");
+
+        // Lead with _id for genre joins and selected buckets. Include the air date
+        // so weekly grouping can scan the same compact index as show counts.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_movie_grid ON movie("
+                + "_id,video_id,m_genre_ids,m_genres,name_movie,m_poster_id,cover_movie,m_online_id,"
+                + "sort_name_movie,year_movie,rating_movie,m_content_rating,Nova_pinned)");
+        // SQLite 3.8.6 rejects INDEXED BY for the partial m_coll_id > 0 variant.
+        // A leading range scan on the full index works across supported versions.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_movie_saga_grid ON movie("
+                + "m_coll_id,video_id,m_online_id,year_movie,cover_movie,backdrop_movie,"
+                + "m_genre_ids,m_genres,m_poster_id,m_backdrop_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_episode_grid ON episode("
+                + "show_episode,season_episode,number_episode,video_id,aired_episode)");
     }
 
     // A URL maps to one file on disk. Global UNIQUE constraints on the selected paths
