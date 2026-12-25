@@ -437,7 +437,6 @@ public class Trakt {
                 code.verification_url = response.body().verification_url;
                 code.expires_in = response.body().expires_in != null ? response.body().expires_in : 600;
                 code.interval = response.body().interval != null ? response.body().interval : 5;
-                if (log.isDebugEnabled()) log.debug("generateDeviceCode: user_code={}, verification_url={}", code.user_code, code.verification_url);
                 return code;
             }
         } catch (IOException | NullPointerException e) {
@@ -459,28 +458,49 @@ public class Trakt {
      * @return accessToken if user authorized, null if still pending or error
      */
     public static accessToken exchangeDeviceCodeForAccessToken(String deviceCode) throws AccountLockedError, ForbiddenError, ServiceUnavailableError {
-        retrofit2.Response<AccessToken> response = null;
         try {
-            // Single-shot auth call (Trakt SDK returns a synchronous Response)
-            response = getTraktV2().exchangeDeviceCodeForAccessToken(deviceCode);
-            if (response.isSuccessful() && response.body() != null) {
-                final accessToken mAccessToken = new accessToken();
-                mAccessToken.access_token = response.body().access_token;
-                mAccessToken.refresh_token = response.body().refresh_token;
-                if (log.isDebugEnabled()) log.debug("exchangeDeviceCodeForAccessToken: access_token obtained");
-                return mAccessToken;
-            }
+            return pollDeviceCode(deviceCode);
         } catch (IOException | NullPointerException e) {
-            if (log.isDebugEnabled()) log.debug("exchangeDeviceCodeForAccessToken: still pending or error", e);
+            // The Classic activity treats both pending and transient failures as another poll.
+            return null;
         }
-        if (response != null && !response.isSuccessful()) {
-            // 400 = pending, 404 = not found, 410 = expired, 429 = polling too fast
-            if (log.isDebugEnabled()) log.debug("exchangeDeviceCodeForAccessToken: status={}", response.code());
-            if (response.code() == 403) throw new ForbiddenError();
-            if (response.code() == 423) throw new AccountLockedError();
-            if (response.code() == 503) throw new ServiceUnavailableError();
+    }
+
+    /** Preserve terminal errors and rate limits for callers that manage their own polling. */
+    public static final class DeviceCodePollError extends IOException {
+        public final int status;
+
+        public DeviceCodePollError(int status) {
+            super("Trakt authorization HTTP " + status);
+            this.status = status;
         }
-        return null;
+    }
+
+    public static accessToken pollDeviceCode(String deviceCode)
+            throws IOException, AccountLockedError, ForbiddenError, ServiceUnavailableError {
+        return readDevicePoll(getTraktV2().exchangeDeviceCodeForAccessToken(deviceCode));
+    }
+
+    static accessToken readDevicePoll(retrofit2.Response<AccessToken> response)
+            throws IOException, AccountLockedError, ForbiddenError, ServiceUnavailableError {
+        if (!response.isSuccessful()) {
+            if (response.errorBody() != null) response.errorBody().close();
+            switch (response.code()) {
+                case 400: return null; // Still waiting for the user.
+                case 403: throw new ForbiddenError();
+                case 423: throw new AccountLockedError();
+                case 503: throw new ServiceUnavailableError();
+                default: throw new DeviceCodePollError(response.code());
+            }
+        }
+        AccessToken body = response.body();
+        if (body == null || isBlank(body.access_token) || isBlank(body.refresh_token)) {
+            throw new IOException("Incomplete Trakt authorization response");
+        }
+        accessToken token = new accessToken();
+        token.access_token = body.access_token;
+        token.refresh_token = body.refresh_token;
+        return token;
     }
 
     private Result handleRet(CallbackLock lock, Exception error, Object object, Result.ObjectType objectType) {
