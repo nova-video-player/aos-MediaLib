@@ -464,7 +464,14 @@ public class ISO639codes {
         if (code == null || code.isEmpty()) return "";
         String base = code.contains("-") ? code.substring(0, code.indexOf('-')) : code;
         if (base.length() == 2 || base.length() == 3) {
-            return getISO6391ForLetterCode(base);
+            // Locale.getLanguage() and getISOLanguages() can disagree on legacy codes.
+            String iso1 = getISO6391ForLetterCode(base);
+            switch (iso1) {
+                case "iw": return "he";
+                case "in": return "id";
+                case "ji": return "yi";
+                default: return iso1;
+            }
         }
         return "";
     }
