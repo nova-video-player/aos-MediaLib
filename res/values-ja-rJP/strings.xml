@@ -12,27 +12,142 @@
     <!-- Do not translate. Duration format for duration < 1 hour -->
     <!-- Do not translate. Duration format for duration >= 1 hour -->
     <!-- Notification Message when Indexing Network -->
+    <string name="network_scan_msg">メディアファイルをインデックス登録中</string>
+    <string name="network_unscan_msg">メディアファイルをライブラリから削除中</string>
     <!-- .nfo export options -->
+    <string name="nfo_export_category">メディア情報のエクスポート</string>
+    <string name="nfo_export_auto_title">検索後に自動エクスポート</string>
+    <string name="nfo_export_manual_title">取得済みの動画情報をエクスポート</string>
+    <string name="nfo_export_auto_summary">オンライン検索に成功した際、.nfoファイルを自動でエクスポートします</string>
+    <string name="nfo_export_manual_summary">情報取得済みのすべての動画の.nfoファイルをエクスポートします</string>
+    <string name="nfo_export_button">.nfoをエクスポート</string>
+    <string name="nfo_export_folder">このフォルダ内のすべてを.nfo出力</string>
+    <string name="nfo_export_all">ライブラリ全体を.nfo出力</string>
+    <string name="nfo_export_exporting">.nfoをエクスポート中</string>
+    <string name="nfo_export_exporting_all">すべて</string>
+    <string name="nfo_export_in_progress">NFOをエクスポート中</string>
+    <string name="rescrap_in_progress">ライブラリ全体の情報を再取得中</string>
+    <string name="rescraping_collection">コレクションの情報を再取得中</string>
+    <string name="rescraping_collections">コレクションの情報を再取得中</string>
+    <string name="rescraping_noimage_collections">画像のないコレクションの情報を再取得中</string>
+    <string name="rescrap_all_title">すべての情報を再取得</string>
     <!-- trakt.tv -->
+    <string name="trakt_toast_syncing_error">Traktと同期できません</string>
+    <string name="trakt_toast_account_locked">Traktアカウントがロックされているため同期を無効にしました。再開するには設定で再認証してください。</string>
     <!-- Title of screen when no sd card is present -->
+    <string name="sdcard_missing_title">SDカードがありません</string>
     <!-- label underneath icon used to indicate that no sd card is present -->
+    <string name="sdcard_missing_message">端末にSDカードが挿入されていません。</string>
     <!-- label underneath icon used to indicate that the sd card is present, but currently unavailable -->
+    <string name="sdcard_busy_title">SDカードを利用できません</string>
     <!-- label underneath icon used to indicate sd card is mounted to your computer via USB -->
+    <string name="sdcard_busy_message">SDカードは現在使用中のため利用できません。</string>
     <!-- Title of screen when there was an error accessing the sd card -->
+    <string name="sdcard_error_title">SDカードエラー</string>
     <!-- label underneath icon used to indicate there was an error accessing the sd card -->
+    <string name="sdcard_error_message">SDカードでエラーが発生しました。</string>
     <!-- Title of screen when no storage is present -->
+    <string name="storage_missing_title">内部ストレージを利用できません</string>
     <!-- label underneath icon used to indicate that no storage is present -->
+    <string name="storage_missing_message">端末の内部ストレージを利用できません。</string>
     <!-- label underneath icon used to indicate that the storage is present, but currently unavailable -->
+    <string name="storage_busy_title">内部ストレージを利用できません</string>
     <!-- label underneath icon used to indicate storage is mounted to your computer via USB -->
+    <string name="storage_busy_message">USB接続でマウント中のため、内部ストレージは使用できません。</string>
     <!-- Title of screen when there was an error accessing the internal storage -->
+    <string name="storage_error_title">内部ストレージエラー</string>
     <!-- label underneath icon used to indicate there was an error accessing the internal storage -->
+    <string name="storage_error_message">内部ストレージでエラーが発生しました。</string>
+    <string name="tv_show_genre_action">アクション</string>
+    <string name="tv_show_genre_adventure">アドベンチャー</string>
+    <string name="tv_show_genre_animation">アニメーション</string>
+    <string name="tv_show_genre_anime">アニメ</string>
+    <string name="tv_show_genre_awards_show">授賞式</string>
+    <string name="tv_show_genre_children">子ども向け</string>
+    <string name="tv_show_genre_comedy">コメディ</string>
+    <string name="tv_show_genre_crime">犯罪</string>
+    <string name="tv_show_genre_documentary">ドキュメンタリー</string>
+    <string name="tv_show_genre_drama">ドラマ</string>
+    <string name="tv_show_genre_family">ファミリー</string>
+    <string name="tv_show_genre_fantasy">ファンタジー</string>
+    <string name="tv_show_genre_food">料理・グルメ</string>
+    <string name="tv_show_genre_game_show">ゲーム番組</string>
+    <string name="tv_show_genre_home_garden">住まい・園芸</string>
+    <string name="tv_show_genre_horror">ホラー</string>
+    <string name="tv_show_genre_indie">インディーズ</string>
+    <string name="tv_show_genre_martial_arts">格闘技</string>
+    <string name="tv_show_genre_mini_series">ミニシリーズ</string>
+    <string name="tv_show_genre_musical">ミュージカル</string>
+    <string name="tv_show_genre_mystery">ミステリー</string>
+    <string name="tv_show_genre_news">ニュース</string>
+    <string name="tv_show_genre_podcast">ポッドキャスト</string>
+    <string name="tv_show_genre_reality">リアリティ</string>
+    <string name="tv_show_genre_romance">ロマンス</string>
+    <string name="tv_show_genre_science_fiction">サイエンスフィクション</string>
+    <string name="tv_show_genre_soap">ソープオペラ</string>
+    <string name="tv_show_genre_special_interest">趣味・教養</string>
+    <string name="tv_show_genre_sport">スポーツ</string>
+    <string name="tv_show_genre_suspense">サスペンス</string>
+    <string name="tv_show_genre_talk_show">トーク番組</string>
+    <string name="tv_show_genre_thriller">スリラー</string>
+    <string name="tv_show_genre_travel">旅行</string>
+    <string name="tv_show_genre_war">戦争</string>
+    <string name="tv_show_genre_western">西部劇</string>
     <!-- There are official translations for the tmdb movie genres -->
+    <string name="movie_genre_action">アクション</string>
+    <string name="movie_genre_adventure">アドベンチャー</string>
+    <string name="movie_genre_animation">アニメーション</string>
+    <string name="movie_genre_comedy">コメディ</string>
+    <string name="movie_genre_crime">犯罪</string>
+    <string name="movie_genre_documentary">ドキュメンタリー</string>
+    <string name="movie_genre_drama">ドラマ</string>
+    <string name="movie_family">ファミリー</string>
+    <string name="movie_genre_fantasy">ファンタジー</string>
+    <string name="movie_genre_history">歴史</string>
+    <string name="movie_genre_horror">ホラー</string>
+    <string name="movie_genre_music">音楽</string>
+    <string name="movie_genre_mystery">ミステリー</string>
+    <string name="movie_genre_romance">ロマンス</string>
+    <string name="movie_genre_science_fiction">サイエンスフィクション</string>
+    <string name="movie_genre_tv_movie">テレビ映画</string>
+    <string name="movie_genre_thriller">スリラー</string>
+    <string name="movie_genre_war">戦争</string>
+    <string name="movie_genre_western">西部劇</string>
     <!-- There are official translations for the tmdb tv genres -->
+    <string name="tvshow_genre_action_adventure">アクション＆アドベンチャー</string>
+    <string name="tvshow_genre_animation">アニメーション</string>
+    <string name="tvshow_genre_comedy">コメディ</string>
+    <string name="tvshow_genre_crime">犯罪</string>
+    <string name="tvshow_genre_documentary">ドキュメンタリー</string>
+    <string name="tvshow_genre_drama">ドラマ</string>
+    <string name="tvshow_genre_family">ファミリー</string>
+    <string name="tvshow_genre_kids">キッズ</string>
+    <string name="tvshow_genre_mystery">ミステリー</string>
+    <string name="tvshow_genre_news">ニュース</string>
+    <string name="tvshow_genre_reality">リアリティ</string>
+    <string name="tvshow_genre_scifi_fantasy">SF＆ファンタジー</string>
+    <string name="tvshow_genre_soap">ソープオペラ</string>
+    <string name="tvshow_genre_talk">トーク</string>
+    <string name="tvshow_genre_war_politics">戦争＆政治</string>
+    <string name="tvshow_genre_western">西部劇</string>
     <!--
       STRINGS BELOW ARE FOR MUSIC ONLY.
       I KEPT THE DEFAULT ENGLISH VERSION ONLY FOR NOW
       BECAUSE I DO NOT WANT TO DO THE MUSIC CLEANING/REMOVING NOW
     -->
     <!-- Audio Search displays this label when displaying an artist. Copy from packages/providers/MediaProvider/res -->
+    <string name="artist_label">アーティスト</string>
+    <string name="scraping_in_progress">情報取得中</string>
+    <string name="remaining_videos_to_process">残りの処理対象ファイル：</string>
+    <string name="video_store_import">ローカルメディアファイルをインポート中</string>
+    <string name="local_cleanup">ローカルのクリーンアップ</string>
+    <string name="network_cleanup">ネットワークのクリーンアップ</string>
+    <string name="current_video_title">現在：</string>
+    <string name="noresult_video_title">情報未取得：</string>
     <!-- Status overlay badges (1-letter abbreviations) -->
+    <string name="badge_domain_local">L</string>
+    <string name="badge_domain_network">N</string>
+    <string name="badge_op_scan">S</string>
+    <string name="badge_op_delete">D</string>
+    <string name="badge_op_identify">I</string>
 </resources>

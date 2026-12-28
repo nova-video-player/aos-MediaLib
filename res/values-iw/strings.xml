@@ -27,12 +27,13 @@
     <string name="nfo_export_exporting_all">הכל</string>
     <string name="nfo_export_in_progress">ייצוא NFO מתבצע</string>
     <string name="rescrap_in_progress">סורק פרטי מדיה בכל הספרייה</string>
-    <string name="rescraping_collection">סורק פרטי מדיה של האוסף</string>
+    <string name="rescraping_collection">סורק פרטי מדיה של האוספים</string>
     <string name="rescraping_collections">סורק פרטי מדיה של האוספים</string>
     <string name="rescraping_noimage_collections">סורק פרטי מדיה של אוספים ללא תמונה</string>
-    <string name="rescrap_all_title">סרוק פרטי מדיה של הכל</string>
+    <string name="rescrap_all_title">סרוק את כל פרטי המדיה</string>
     <!-- trakt.tv -->
     <string name="trakt_toast_syncing_error">אין אפשרות להסתנכרן עם Trakt</string>
+    <string name="trakt_toast_account_locked">חשבון Trakt נעול. סנכרון מושבת. נא אמת מחדש בהגדרות כדי לאפשר.</string>
     <!-- Title of screen when no sd card is present -->
     <string name="sdcard_missing_title">אין כרטיס SD</string>
     <!-- label underneath icon used to indicate that no sd card is present -->
@@ -139,5 +140,14 @@
     <string name="scraping_in_progress">סריקת פרטי מדיה מתבצעת</string>
     <string name="remaining_videos_to_process">קבצי מדיה שיש לעבד:</string>
     <string name="video_store_import">מייבא קבצי מדיה מקומיים</string>
+    <string name="local_cleanup">ניקוי פנימי</string>
+    <string name="network_cleanup">ניקוי רשת</string>
+    <string name="current_video_title">נוכחי:</string>
+    <string name="noresult_video_title">לא סרוק:</string>
     <!-- Status overlay badges (1-letter abbreviations) -->
+    <string name="badge_domain_local">L</string>
+    <string name="badge_domain_network">N</string>
+    <string name="badge_op_scan">S</string>
+    <string name="badge_op_delete">D</string>
+    <string name="badge_op_identify">I</string>
 </resources>

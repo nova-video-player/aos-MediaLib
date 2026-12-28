@@ -12,7 +12,7 @@
     <!-- Do not translate. Duration format for duration < 1 hour -->
     <!-- Do not translate. Duration format for duration >= 1 hour -->
     <!-- Notification Message when Indexing Network -->
-    <string name="network_scan_msg">Indexando Arquivos de Mídia</string>
+    <string name="network_scan_msg">Indexando arquivos de mídia</string>
     <string name="network_unscan_msg">Removendo arquivos de mídia da biblioteca</string>
     <!-- .nfo export options -->
     <string name="nfo_export_category">Exportar informações de mídia</string>
@@ -25,7 +25,7 @@
     <string name="nfo_export_all">Exportar toda a biblioteca para .nfo</string>
     <string name="nfo_export_exporting">Exportando .nfo</string>
     <string name="nfo_export_exporting_all">tudo</string>
-    <string name="nfo_export_in_progress">Exportação de INFO em andamento</string>
+    <string name="nfo_export_in_progress">Exportação de NFO em andamento</string>
     <string name="rescrap_in_progress">Atualizando informações de toda a biblioteca</string>
     <string name="rescraping_collection">Atualizando informações da coleção</string>
     <string name="rescraping_collections">Atualizando informações das coleções</string>
@@ -72,10 +72,10 @@
     <string name="tv_show_genre_fantasy">Fantasia</string>
     <string name="tv_show_genre_food">Culinária</string>
     <string name="tv_show_genre_game_show">Game Show</string>
-    <string name="tv_show_genre_home_garden">Casa e Jardim</string>
+    <string name="tv_show_genre_home_garden">Casa e jardim</string>
     <string name="tv_show_genre_horror">Terror</string>
     <string name="tv_show_genre_indie">Indie</string>
-    <string name="tv_show_genre_martial_arts">Artes Marciais</string>
+    <string name="tv_show_genre_martial_arts">Artes marciais</string>
     <string name="tv_show_genre_mini_series">Minisséries</string>
     <string name="tv_show_genre_musical">Musical</string>
     <string name="tv_show_genre_mystery">Mistério</string>
@@ -83,7 +83,7 @@
     <string name="tv_show_genre_podcast">Podcast</string>
     <string name="tv_show_genre_reality">Reality Show</string>
     <string name="tv_show_genre_romance">Romance</string>
-    <string name="tv_show_genre_science_fiction">Ficção Científica</string>
+    <string name="tv_show_genre_science_fiction">Ficção científica</string>
     <string name="tv_show_genre_soap">Novelas</string>
     <string name="tv_show_genre_special_interest">Interesse especial</string>
     <string name="tv_show_genre_sport">Esportes</string>
@@ -108,13 +108,13 @@
     <string name="movie_genre_music">Música</string>
     <string name="movie_genre_mystery">Mistério</string>
     <string name="movie_genre_romance">Romance</string>
-    <string name="movie_genre_science_fiction">Ficção Científica</string>
+    <string name="movie_genre_science_fiction">Ficção científica</string>
     <string name="movie_genre_tv_movie">Telefilme</string>
     <string name="movie_genre_thriller">Suspense</string>
     <string name="movie_genre_war">Guerra</string>
     <string name="movie_genre_western">Faroeste</string>
     <!-- There are official translations for the tmdb tv genres -->
-    <string name="tvshow_genre_action_adventure">Ação e Aventura</string>
+    <string name="tvshow_genre_action_adventure">Ação e aventura</string>
     <string name="tvshow_genre_animation">Animação</string>
     <string name="tvshow_genre_comedy">Comédia</string>
     <string name="tvshow_genre_crime">Policial</string>
@@ -125,10 +125,10 @@
     <string name="tvshow_genre_mystery">Mistério</string>
     <string name="tvshow_genre_news">Notícias</string>
     <string name="tvshow_genre_reality">Reality Show</string>
-    <string name="tvshow_genre_scifi_fantasy">Ficção Científica e Fantasia</string>
+    <string name="tvshow_genre_scifi_fantasy">Ficção científica e fantasia</string>
     <string name="tvshow_genre_soap">Novelas</string>
     <string name="tvshow_genre_talk">Talk Show</string>
-    <string name="tvshow_genre_war_politics">Guerra e Política</string>
+    <string name="tvshow_genre_war_politics">Guerra e política</string>
     <string name="tvshow_genre_western">Faroeste</string>
     <!--
       STRINGS BELOW ARE FOR MUSIC ONLY.
