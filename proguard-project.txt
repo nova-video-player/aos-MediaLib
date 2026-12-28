@@ -1,7 +1,19 @@
-#### JNI-bound & project internal classes ####
--keep class com.archos.medialib.** { *; }
--keep class com.archos.mediaprovider.** { *; }
--keep class com.archos.mediascraper.** { *; }
+#### JNI-bound classes ####
+-keep class com.archos.medialib.AvosMediaPlayer { *; }
+-keep class com.archos.medialib.AvosMediaMetadataRetriever { *; }
+-keep class com.archos.medialib.AvosBitmapHelper { *; }
+-keep class com.archos.medialib.LibAvos { *; }
+-keep class com.archos.medialib.CpuTest { *; }
+# Called from native through GetMethodID on the implementation instance.
+-keepclassmembers class * implements com.archos.medialib.LibAvos$AudioTransformer {
+    public float[] transformAudio(float[]);
+}
+
+#### Project internal classes ####
+# Preserve readable names for logcat/stack traces while allowing shrinking.
+-keepnames class com.archos.medialib.** { *; }
+-keepnames class com.archos.mediaprovider.** { *; }
+-keepnames class com.archos.mediascraper.** { *; }
 
 #### TMDb / Trakt JSON entities (Gson/Retrofit reflection targets) ####
 # Match the libraries' consumer rules: preserve JSON model names and members
@@ -34,5 +46,11 @@
 -dontwarn retrofit2.KotlinExtensions$*
 
 #### Jetty / UPnP ####
--keep class org.eclipse.jetty.** { *; }
--keep class org.jupnp.** { *; }
+# jUPnP ships its own consumer rules (annotations, UpnpHeader, UpnpService bindings).
+# Keep names for any reflective lookups, but let R8 shrink unused transport code.
+-keepnames class org.eclipse.jetty.** { *; }
+# Jetty loads its default logger by name and silently falls back to stderr.
+-keep class org.eclipse.jetty.util.log.Slf4jLog {
+    public <init>();
+}
+-keepnames class org.jupnp.** { *; }
