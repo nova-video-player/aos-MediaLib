@@ -20,6 +20,7 @@ import android.util.Log;
 
 import androidx.preference.PreferenceManager;
 
+import com.archos.mediacenter.utils.ISO639codes;
 import com.archos.mediascraper.preprocess.SearchInfo;
 import com.archos.mediascraper.preprocess.SearchPreprocessor;
 import com.archos.mediascraper.xml.BaseScraper2;
@@ -163,7 +164,9 @@ public class Scraper {
             log.warn("getLanguage: curing defaultScraperLanguage={}, keeping pt-br", defaultLanguage);
             result = "pt-br";  // Brazilian Portuguese
         }
-        return PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext()).getString("favScraperLang", result);
+        String language = PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext())
+                .getString("favScraperLang", result);
+        return ISO639codes.normalizeLegacyLanguageCode(language);
     }
 
 }

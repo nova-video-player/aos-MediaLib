@@ -458,6 +458,17 @@ public class ISO639codes {
         return null;
     }
 
+    // Older Android locales return legacy codes. Preserve service-specific values like pt-br.
+    public static String normalizeLegacyLanguageCode(String code) {
+        if (code == null) return null;
+        switch (code) {
+            case "iw": return "he";
+            case "in": return "id";
+            case "ji": return "yi";
+            default: return code;
+        }
+    }
+
     // Normalizes any favorite/track language code (2-letter, 3-letter, or OpenSubtitles-style
     // pseudo-code like "zh-cn") to a comparable ISO 639-1 code, ignoring any variant suffix.
     private static String baseISO6391Code(String code) {
@@ -465,13 +476,7 @@ public class ISO639codes {
         String base = code.contains("-") ? code.substring(0, code.indexOf('-')) : code;
         if (base.length() == 2 || base.length() == 3) {
             // Locale.getLanguage() and getISOLanguages() can disagree on legacy codes.
-            String iso1 = getISO6391ForLetterCode(base);
-            switch (iso1) {
-                case "iw": return "he";
-                case "in": return "id";
-                case "ji": return "yi";
-                default: return iso1;
-            }
+            return normalizeLegacyLanguageCode(getISO6391ForLetterCode(base));
         }
         return "";
     }
