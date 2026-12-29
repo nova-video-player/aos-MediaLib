@@ -38,11 +38,13 @@ import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.OperationApplicationException;
 import android.content.ServiceConnection;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -59,6 +61,7 @@ import com.archos.medialib.MediaMetadata;
 import com.archos.mediaprovider.ImportState;
 import com.archos.mediaprovider.MediaRetrieverServiceClient;
 import com.archos.mediaprovider.ThreadGate;
+import com.archos.mediaprovider.VolumeState;
 
 import org.junit.After;
 import org.junit.Before;
@@ -328,6 +331,34 @@ public class VideoStoreImportNotificationTest {
         verifyCountAttempts(5);
         advanceSeconds(300);
         verifyCountAttempts(5);
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void remountRestoresExhaustedRetriesButScannerFinishedDoesNot() {
+        startImportOnTestLooper();
+        service.watchVolumes(new VolumeState(service));
+        advanceSeconds(300);
+        verifyCountAttempts(4);
+
+        Uri drive = Uri.parse("file:///storage/1234-5678");
+        service.onStartCommand(new Intent(Intent.ACTION_MEDIA_SCANNER_FINISHED, drive), 0, 1);
+        advanceSeconds(300);
+        verifyCountAttempts(5);
+
+        service.sendBroadcast(new Intent(Intent.ACTION_MEDIA_EJECT, drive));
+        service.sendBroadcast(new Intent(Intent.ACTION_MEDIA_MOUNTED, drive));
+        advanceSeconds(1);
+        verifyCountAttempts(6);
+        int attempts = 6;
+        for (int delay : new int[]{5, 15, 60}) {
+            advanceSeconds(delay - 1);
+            verifyCountAttempts(attempts);
+            advanceSeconds(1);
+            verifyCountAttempts(++attempts);
+        }
+        advanceSeconds(300);
+        verifyCountAttempts(9);
     }
 
     @Test

@@ -720,8 +720,13 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
         // A remounted disk can contain older MediaStore IDs than the incremental
         // watermark. Keep the full refresh and queue it once for a burst of mounts.
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) ImportState.VIDEO.setDirty(true);
-        scheduleFullImport(DONT_KILL_SELF, storageId);
+        synchronized (this) {
+            if (mCleanupCalled) return;
+            // A newly mounted drive may still be spinning up when the first query runs.
+            mRetryCount = 0;
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) ImportState.VIDEO.setDirty(true);
+            scheduleFullImport(DONT_KILL_SELF, storageId);
+        }
     }
 
     // Remaps and partial inserts can advance max(_id) past rows still waiting to be copied.
