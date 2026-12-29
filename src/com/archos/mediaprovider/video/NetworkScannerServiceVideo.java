@@ -48,6 +48,7 @@ import android.os.Process;
 import androidx.core.app.NotificationCompat;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ProcessLifecycleOwner;
 import androidx.preference.PreferenceManager;
@@ -135,7 +136,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     private static final String notifChannelName = "NetworkScannerServiceVideo";
     private static final String notifChannelDescr = "NetworkScannerServiceVideo";
 
-    private static volatile boolean isForeground = true;
+    private volatile boolean isForeground;
     private static volatile int sFilesFoundCount = 0;
     private static volatile int sRemainingDeletes = 0;
     private static volatile boolean sIsDeleting = false;
@@ -180,8 +181,10 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                     com.archos.mediascraper.AutoScrapeService.STANDALONE_SCAN_BATCH_ID);
             serviceIntent.putExtra(EXTRA_SCAN_BATCH_ID, batchId);
             int pendingScans = com.archos.mediascraper.AutoScrapeService.getNetworkScanCount();
-            if (isForeground || pendingScans > 0) {
-                if (log.isDebugEnabled()) log.debug("startIfHandles: starting service (isForeground={}, pendingScans={})", isForeground, pendingScans);
+            // A finished scanner can be destroyed while the app stays on screen.
+            boolean foreground = ProcessLifecycleOwner.get().getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED);
+            if (foreground || pendingScans > 0) {
+                if (log.isDebugEnabled()) log.debug("startIfHandles: starting service (isForeground={}, pendingScans={})", foreground, pendingScans);
                 context.startService(serviceIntent);
             } else {
                 if (log.isDebugEnabled()) log.debug("startIfHandles: app in background and no pending scans, ignoring");
@@ -298,8 +301,8 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     @Override
     public void onDestroy() {
         if (log.isDebugEnabled()) log.debug("onDestroy");
+        ProcessLifecycleOwner.get().getLifecycle().removeObserver(this);
         cleanup();
-        // Additional cleanup if necessary
         super.onDestroy();
     }
 

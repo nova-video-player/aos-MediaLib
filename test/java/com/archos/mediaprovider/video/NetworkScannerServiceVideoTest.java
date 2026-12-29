@@ -16,6 +16,8 @@ package com.archos.mediaprovider.video;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -27,6 +29,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.Application;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -35,12 +38,21 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Looper;
 
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleRegistry;
+import androidx.lifecycle.ProcessLifecycleOwner;
+
 import com.archos.environment.ArchosUtils;
 import com.archos.filecorelibrary.MetaFile2;
 import com.archos.filecorelibrary.RawLister;
+import com.archos.filecorelibrary.sftp.SFTPSession;
+import com.archos.filecorelibrary.sshj.SshjUtils;
 import com.archos.mediacenter.filecoreextension.upnp2.MetaFileFactoryWithUpnp;
 import com.archos.mediaprovider.ArchosMediaIntent;
+import com.archos.mediaprovider.NetworkScanner;
 import com.archos.mediascraper.AutoScrapeService;
+import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.SftpATTRS;
 
 import org.junit.After;
 import org.junit.Before;
@@ -57,6 +69,8 @@ import org.robolectric.annotation.Config;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
+import java.util.Vector;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -74,6 +88,117 @@ public class NetworkScannerServiceVideoTest {
     @After
     public void tearDown() {
         AutoScrapeService.resetNetworkScanCount();
+    }
+
+    @Test
+    public void foregroundSftpRefreshStartsAfterPreviousScannerWasDestroyed() {
+        Application app = RuntimeEnvironment.getApplication();
+        ArchosUtils.setGlobalContext(app);
+        LifecycleRegistry process = (LifecycleRegistry) ProcessLifecycleOwner.get().getLifecycle();
+        process.setCurrentState(Lifecycle.State.STARTED);
+        try {
+            requestSftpScan(app, "sftp://server/Movies/");
+            Robolectric.buildService(NetworkScannerServiceVideo.class).create().destroy();
+            requestSftpScan(app, "sftp://server/Shows/");
+            long batch = AutoScrapeService.startNetworkScanBatch(1);
+            Intent refresh = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FILE, Uri.parse("sftp://server/Shows/"))
+                    .putExtra(NetworkScannerServiceVideo.EXTRA_SCAN_BATCH_ID, batch);
+            new VideoStoreImportReceiver().onReceive(app, refresh);
+            Intent started = nextStart(app, NetworkScannerServiceVideo.class);
+            assertEquals(batch, started.getLongExtra(NetworkScannerServiceVideo.EXTRA_SCAN_BATCH_ID, -1));
+        } finally {
+            process.setCurrentState(Lifecycle.State.CREATED);
+            ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    private static void requestSftpScan(Application app, String path) {
+        Uri uri = Uri.parse(path);
+        NetworkScanner.scanVideos(app, uri);
+        List<Intent> broadcasts = Shadows.shadowOf(app).getBroadcastIntents();
+        new VideoStoreImportReceiver().onReceive(app, broadcasts.get(broadcasts.size() - 1));
+        assertEquals(uri, nextStart(app, NetworkScannerServiceVideo.class).getData());
+    }
+
+    private static Intent nextStart(Application app, Class<?> service) {
+        Intent started;
+        do {
+            started = Shadows.shadowOf(app).getNextStartedService();
+            assertNotNull(service.getSimpleName() + " was not started", started);
+        } while (!service.getName().equals(started.getComponent().getClassName()));
+        return started;
+    }
+
+    @Test
+    public void sftpListingIndexesVideoAndRequestsScrape() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        ArchosUtils.setGlobalContext(app);
+        SshjUtils.getInstance(app);
+        Robolectric.setupContentProvider(VideoProvider.class, VideoStore.AUTHORITY);
+        ServiceController<NetworkScannerServiceVideo> controller =
+                Robolectric.buildService(NetworkScannerServiceVideo.class).create();
+        Uri root = Uri.parse("sftp://server/Movies/");
+        try (MockedStatic<SFTPSession> sessions = mockStatic(SFTPSession.class)) {
+            // Fake only the transport. Exercise URI resolution, SFTPRawLister and the provider.
+            SFTPSession session = mock(SFTPSession.class);
+            sessions.when(SFTPSession::getInstance).thenReturn(session);
+            ChannelSftp channel = mock(ChannelSftp.class);
+            when(session.getSFTPChannel(root)).thenReturn(channel);
+            SftpATTRS directory = mock(SftpATTRS.class);
+            when(directory.isDir()).thenReturn(true);
+            when(channel.stat(root.getPath())).thenReturn(directory);
+            ChannelSftp.LsEntry movie = mock(ChannelSftp.LsEntry.class);
+            when(movie.getFilename()).thenReturn("Film.mkv");
+            SftpATTRS file = mock(SftpATTRS.class);
+            when(file.getSize()).thenReturn(100_000_000L);
+            when(movie.getAttrs()).thenReturn(file);
+            when(channel.ls(root.getPath())).thenReturn(new Vector<>(Collections.singletonList(movie)));
+
+            controller.get().doScan(root, AutoScrapeService.STANDALONE_SCAN_BATCH_ID);
+
+            verify(channel).ls(root.getPath());
+            try (Cursor rows = app.getContentResolver().query(VideoStoreInternal.FILES_SCANNED,
+                    new String[]{"_id"}, "_data=?", new String[]{root + "Film.mkv"}, null)) {
+                assertEquals(1, rows.getCount());
+            }
+            assertTrue(nextStart(app, AutoScrapeService.class).getBooleanExtra("FORCE_AFTER_NETWORK_SCAN", false));
+        } finally {
+            LoaderUtils.clearPostScanScrapePending(app);
+            controller.destroy();
+            ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    @Test
+    public void unindexableRefreshMemberReleasesItsSlotAndPreservesEarlierSuccess() {
+        Application app = RuntimeEnvironment.getApplication();
+        LifecycleRegistry process = (LifecycleRegistry) ProcessLifecycleOwner.get().getLifecycle();
+        process.setCurrentState(Lifecycle.State.STARTED);
+        try {
+            long batch = AutoScrapeService.startNetworkScanBatch(2);
+            AutoScrapeService.completeNetworkScan(batch, false, true);
+            Intent scan = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FILE, Uri.parse("sftp://server"))
+                    .putExtra(NetworkScannerServiceVideo.EXTRA_SCAN_BATCH_ID, batch);
+            new VideoStoreImportReceiver().onReceive(app, scan);
+            assertEquals(0, AutoScrapeService.getNetworkScanCount());
+            assertTrue(nextStart(app, AutoScrapeService.class).getBooleanExtra("FORCE_AFTER_NETWORK_SCAN", false));
+        } finally {
+            LoaderUtils.clearPostScanScrapePending(app);
+            process.setCurrentState(Lifecycle.State.CREATED);
+        }
+    }
+
+    @Test
+    public void backgroundRefreshCannotLeaveAnUnstartedBatchPending() {
+        Application app = RuntimeEnvironment.getApplication();
+        LifecycleRegistry process = (LifecycleRegistry) ProcessLifecycleOwner.get().getLifecycle();
+        process.setCurrentState(Lifecycle.State.CREATED);
+        long batch = AutoScrapeService.startNetworkScanBatch(1);
+        Intent scan = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FILE, Uri.parse("sftp://server/Movies/"))
+                .putExtra(NetworkScannerServiceVideo.EXTRA_SCAN_BATCH_ID, batch);
+        new VideoStoreImportReceiver().onReceive(app, scan);
+        assertNull(Shadows.shadowOf(app).getNextStartedService());
+        assertEquals(0, AutoScrapeService.getNetworkScanCount());
     }
 
     @Test
