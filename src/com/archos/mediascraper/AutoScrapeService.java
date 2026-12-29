@@ -118,7 +118,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
     static volatile int sNumberOfFilesNotScraped = 0;
     public static String KEY_ENABLE_AUTO_SCRAP ="enable_auto_scrap_key";
     public static String KEY_SCRAPE_FROM_DB ="scrape_from_database_key";
-    private final static String[] SCRAPER_ACTIVITY_COLS = {
+    static final String[] SCRAPER_ACTIVITY_COLS = {
             // Columns needed by the activity
             BaseColumns._ID,
             VideoStore.MediaColumns.DATA,
@@ -127,7 +127,8 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
             VideoStore.Video.VideoColumns.SCRAPER_EPISODE_ID,
             VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID,
             VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_TYPE,
-            VideoStore.Video.VideoColumns.SCRAPER_VIDEO_ONLINE_ID,
+            VideoStore.Video.VideoColumns.SCRAPER_M_ONLINE_ID,
+            VideoStore.Video.VideoColumns.SCRAPER_S_ONLINE_ID,
             VideoStore.Video.VideoColumns.SCRAPER_E_SEASON,
             VideoStore.Video.VideoColumns.SCRAPER_E_EPISODE,
             VideoStore.Video.VideoColumns.SCRAPER_S_NAME
@@ -1001,45 +1002,18 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                 if (shouldIdentifyOnline(nfoPersisted, persistenceFailed, notScraped, noScrapeError, shouldRescrapAll)) { //look for online details
                                     if (log.isTraceEnabled()) log.trace("startScraping: NFO NOT found");
                                     ScrapeDetailResult result = null;
-                                    boolean searchOnline = true;
-                                    if (log.isTraceEnabled()) log.trace("startScraping: rescraping all");
-                                    long videoID = cursor.getLong(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_VIDEO_ONLINE_ID));
                                     final int scraperType = cursor.getInt(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_TYPE));
-                                    //This I have NEVER SEEN WORK! Always scrapes as an unknown, lets prove me wrong or this gets the chop too!
                                     if (scraperType == BaseTags.TV_SHOW) {
-                                        // get the whole season
-                                        long season = cursor.getLong(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_E_SEASON));
-                                        long episode = cursor.getLong(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_E_EPISODE));
-                                        String showTitle = cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_S_NAME));
-                                        Bundle b = new Bundle();
-                                        b.putInt(Scraper.ITEM_REQUEST_BASIC_VIDEO, 1);
-                                        b.putInt(Scraper.ITEM_REQUEST_SEASON, (int) season);
-                                        b.putInt(Scraper.ITEM_REQUEST_EPISODE, (int) episode);
-                                        b.putInt(Scraper.ITEM_REQUEST_ALL_EPISODES, (int) season);
-                                        // Settings "Rescrape all" is an explicit user request,
-                                        // just like manual show/episode rescrapes. Refresh source
-                                        // metadata instead of retaining the known-show cache.
-                                        if (shouldRescrapAll) {
-                                            b.putBoolean(Scraper.ITEM_REQUEST_REFRESH_SHOW_METADATA, true);
-                                        }
-
-                                        if (log.isTraceEnabled()) log.trace("startScraping: rescraping episode for tvId {}, season {}, episode {}", videoID, season, episode);
-                                        SearchResult searchResult = new SearchResult(SearchResult.tvshow, title, (int) videoID);
-                                        searchResult.setFile(fileUri);
                                         if (shouldRescrapAll && batchShowScraper == null) {
                                             batchShowScraper = new ShowScraper4(AutoScrapeService.this);
                                             batchShowScraper.beginMetadataRefreshPass();
                                         }
-                                        searchResult.setScraper(batchShowScraper != null ? batchShowScraper
-                                                : new ShowScraper4(AutoScrapeService.this));
-                                        searchResult.setOriginalTitle(showTitle == null ? title : showTitle);
-                                        searchResult.setLanguage(Scraper.getLanguage(AutoScrapeService.this));
-                                        Bundle searchExtra = new Bundle();
-                                        searchExtra.putString(ShowUtils.SEASON, String.valueOf(season));
-                                        searchExtra.putString(ShowUtils.EPNUM, String.valueOf(episode));
-                                        searchResult.setExtra(searchExtra);
-                                        result = ShowScraper4.getDetails(searchResult, b);
+                                        ShowScraper4 scraper = batchShowScraper != null ? batchShowScraper
+                                                : new ShowScraper4(AutoScrapeService.this);
+                                        result = refreshKnownEpisode(cursor, scraper, Scraper.getLanguage(AutoScrapeService.this),
+                                                shouldRescrapAll);
                                     } else if (scraperType == BaseTags.MOVIE) {
+                                        long videoID = cursor.getLong(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_M_ONLINE_ID));
                                         if (log.isTraceEnabled()) log.trace("startScraping: rescraping movie {}", videoID);
                                         SearchResult searchResult = new SearchResult(SearchResult.movie, title, (int) videoID);
                                         searchResult.setFile(fileUri);
@@ -1309,6 +1283,47 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
             return false;
         }
         return (notScraped && noScrapeError) || (shouldRescrapAll && noScrapeError);
+    }
+
+    static ScrapeDetailResult refreshKnownEpisode(Cursor cursor, ShowScraper4 scraper, String language,
+            boolean refreshMetadata) {
+        // video_online_id identifies the episode. TMDb's season lookup needs its parent show (#2105).
+        long showId = cursor.getLong(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_S_ONLINE_ID));
+        if (showId <= 0 || showId > Integer.MAX_VALUE) {
+            return new ScrapeDetailResult(null, false, null, ScrapeStatus.NOT_FOUND, null);
+        }
+
+        int season = cursor.getInt(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_E_SEASON));
+        int episode = cursor.getInt(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_E_EPISODE));
+        String title = cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.MediaColumns.TITLE));
+        String showTitle = cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.Video.VideoColumns.SCRAPER_S_NAME));
+        SearchResult search = new SearchResult(SearchResult.tvshow, title, (int) showId);
+        search.setFile(Uri.parse(cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.MediaColumns.DATA))));
+        search.setScraper(scraper);
+        search.setOriginalTitle(showTitle == null ? title : showTitle);
+        search.setLanguage(language);
+        Bundle extra = new Bundle();
+        extra.putString(ShowUtils.SEASON, String.valueOf(season));
+        extra.putString(ShowUtils.EPNUM, String.valueOf(episode));
+        search.setExtra(extra);
+
+        Bundle options = new Bundle();
+        options.putInt(Scraper.ITEM_REQUEST_BASIC_VIDEO, 1);
+        options.putInt(Scraper.ITEM_REQUEST_SEASON, season);
+        options.putInt(Scraper.ITEM_REQUEST_EPISODE, episode);
+        options.putInt(Scraper.ITEM_REQUEST_ALL_EPISODES, season);
+        options.putBoolean(Scraper.ITEM_REQUEST_REFRESH_SHOW_METADATA, refreshMetadata);
+        ScrapeDetailResult result = ShowScraper4.getDetails(search, options);
+        // Strip placeholders and preserve the lookup status for the worker's accounting.
+        // A null result would leave this row uncounted and restart the entire pass.
+        if (result != null && !result.isOkay()) {
+            return new ScrapeDetailResult(null, false, null, result.status, result.reason);
+        }
+        if (result == null || !(result.tag instanceof EpisodeTags tags) || tags.getOnlineId() <= 0
+                || tags.getShowTags() == null || tags.getShowTags().getOnlineId() != showId) {
+            return new ScrapeDetailResult(null, false, null, ScrapeStatus.NOT_FOUND, null);
+        }
+        return result;
     }
 
     static boolean hasNoUsableNfoPoster(BaseTags tags) {

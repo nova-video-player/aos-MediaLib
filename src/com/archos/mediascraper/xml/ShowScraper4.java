@@ -394,10 +394,6 @@ public class ShowScraper4 extends BaseScraper2 {
         // for this show (including specials, season 0) rather than guessing a numeric range
         List<Integer> allShowSeasonNumbers = null;
         ShowIdImagesResult searchImages = null;
-        // set when the single-episode lookup below had to be remapped to TMDb's absolute
-        // episode numbering (see comment there); guards against redoing the same detection
-        // once it has already succeeded for this request
-        boolean absoluteNumberingRemap = false;
 
         if (log.isDebugEnabled()) log.debug("getDetailsInternal: probing cache for showKey {}", showKey);
         allEpisodes = sEpisodeCache.get(seasonKey);
@@ -409,6 +405,7 @@ public class ShowScraper4 extends BaseScraper2 {
         }
         if (log.isTraceEnabled()) debugLruCache(sEpisodeCache);
 
+        boolean hasFullSeason = allEpisodes != null;
         if (allEpisodes == null) {
             if (log.isDebugEnabled()) log.debug("getDetailsInternal: allEpisodes is null, need to get show");
 
@@ -560,7 +557,6 @@ public class ShowScraper4 extends BaseScraper2 {
             // retreive now the desired episodes
             List<TvEpisode> tvEpisodes = new ArrayList<>();
             Map<Integer, TvSeason> tvSeasons = new HashMap<Integer, TvSeason>();
-            boolean fetchedFullSeason = false;
             // populated instead of tvEpisodes/tvSeasons when fetchAllSeasons is honored below:
             // one ShowIdEpisodes.getEpisodes() call is made per season (each with its own
             // correctly-scoped cache key) and the results merged here, rather than aggregating
@@ -629,7 +625,7 @@ public class ShowScraper4 extends BaseScraper2 {
                     tvEpisodes.addAll(showIdSeason.tvSeason.episodes);
                     if (! tvSeasons.containsKey(showIdSeason.tvSeason.season_number))
                         tvSeasons.put(showIdSeason.tvSeason.season_number, showIdSeason.tvSeason);
-                    fetchedFullSeason = true;
+                    hasFullSeason = true;
                 } else {
                     log.warn("getDetailsInternal: scrapeStatus for s" + requestedSeason + " is NOK!");
                     return new ScrapeDetailResult(new EpisodeTags(showTags, requestedSeason, requestedEpisode), true, null, showIdSeason.status, showIdSeason.reason);
@@ -671,7 +667,6 @@ public class ShowScraper4 extends BaseScraper2 {
                                 // episodeKey to match so the later allEpisodes.get(episodeKey) lookup
                                 // in buildTag succeeds instead of falling through to an empty tag
                                 episodeKey = showId + "|" + matched.season_number + "|" + matched.episode_number + "|" + resultLanguage;
-                                absoluteNumberingRemap = true;
                             }
                         }
                         if (matched != null) {
@@ -711,7 +706,7 @@ public class ShowScraper4 extends BaseScraper2 {
                     if (showIdSeason.status == ScrapeStatus.OKAY) {
                         tvEpisodes.addAll(showIdSeason.tvSeason.episodes);
                         tvSeasons.putIfAbsent(showIdSeason.tvSeason.season_number, showIdSeason.tvSeason);
-                        fetchedFullSeason = true;
+                        hasFullSeason = true;
                     } else {
                         // save showtag even if episodetag is empty
                         EpisodeTags episodeTag = new EpisodeTags();
@@ -724,28 +719,6 @@ public class ShowScraper4 extends BaseScraper2 {
                     }
                 }
             }
-
-            // some long-running shows (mostly anime split into arbitrary TMDb "seasons") do not
-            // restart episode_number at 1 for each season, so the file's own per-season episode
-            // number can miss the actual season's episode list entirely. Detect this once the
-            // full season is available (getAllEpisodes and season-only fetches above always
-            // pull the whole season) and remap requestedEpisode to the equivalent absolute
-            // TMDb episode number so the later allEpisodes.get(episodeKey) lookup succeeds.
-            if (fetchedFullSeason && !absoluteNumberingRemap && !tvEpisodes.isEmpty()) {
-                TvEpisode firstEpisode = tvEpisodes.get(0);
-                if (firstEpisode.episode_number != null && firstEpisode.episode_number != 1) {
-                    int absoluteEpisode = firstEpisode.episode_number + requestedEpisode - 1;
-                    for (TvEpisode tvEpisode : tvEpisodes) {
-                        if (tvEpisode.episode_number != null && tvEpisode.episode_number == absoluteEpisode) {
-                            if (log.isDebugEnabled()) log.debug("getDetailsInternal: season {} uses absolute numbering starting at {}, remapping e{} -> e{}", requestedSeason, firstEpisode.episode_number, requestedEpisode, absoluteEpisode);
-                            episodeKey = showId + "|" + tvEpisode.season_number + "|" + tvEpisode.episode_number + "|" + resultLanguage;
-                            absoluteNumberingRemap = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
             // get now all episodes in tvEpisodes (or use the already-merged multi-season map
             // built above when fetchAllSeasons was honored, skipping this redundant call)
             Map<String, EpisodeTags> searchEpisodes = allSeasonsMergedEpisodes != null
@@ -757,7 +730,7 @@ public class ShowScraper4 extends BaseScraper2 {
                     // each season was already individually cached under its own key above;
                     // skip caching this merged multi-season map under the single-season seasonKey
                     if (log.isDebugEnabled()) log.debug("getDetailsInternal: full-show refresh merged {} episodes across {} seasons for show {}", allEpisodes.size(), allShowSeasonNumbers.size(), showId);
-                } else if (fetchedFullSeason) {
+                } else if (hasFullSeason) {
                     // Cache only when the fetch path populated a full season map.
                     // Manual single-episode searches still bypass the season cache.
                     if (log.isDebugEnabled()) log.debug("getDetailsInternal: sEpisodeCache put allEpisodes with key {}", seasonKey);
@@ -794,34 +767,29 @@ public class ShowScraper4 extends BaseScraper2 {
             // get the showTags out of one random element, they all contain the same
             Iterator<EpisodeTags> iter = allEpisodes.values().iterator();
             if (iter.hasNext()) showTags = iter.next().getShowTags();
+        }
 
-            // the cached season may use TMDb absolute episode numbering (see comment on
-            // absoluteNumberingRemap above): a fresh fetch would have been remapped, but a
-            // cache hit skips that logic, so redo the same detection against the cached map.
-            // Derive minEpisode from the map's own keys (showId|season|episode|language, set
-            // by ShowIdEpisodes.getEpisodes from TMDb's season_number/episode_number) rather
-            // than from the cached EpisodeTags' own getSeason()/getEpisode(): those objects are
-            // shared across requests and must never be relied upon for this, only their key.
-            if (!allEpisodes.containsKey(episodeKey) && !allEpisodes.isEmpty()) {
-                int minEpisode = Integer.MAX_VALUE;
-                for (String key : allEpisodes.keySet()) {
-                    String[] parts = key.split("\\|");
-                    if (parts.length != 4) continue;
-                    try {
-                        if (Integer.parseInt(parts[1]) == keySeasonValue) {
-                            int ep = Integer.parseInt(parts[2]);
-                            if (ep < minEpisode) minEpisode = ep;
-                        }
-                    } catch (NumberFormatException ignored) {}
-                }
-                if (minEpisode != Integer.MAX_VALUE && minEpisode != 1) {
-                    int absoluteEpisode = minEpisode + requestedEpisode - 1;
-                    String remappedKey = showId + "|" + keySeasonValue + "|" + absoluteEpisode + "|" + resultLanguage;
-                    if (allEpisodes.containsKey(remappedKey)) {
-                        if (log.isDebugEnabled()) log.debug("getDetailsInternal: cached season {} uses absolute numbering starting at {}, remapping e{} -> e{}", keySeasonValue, minEpisode, requestedEpisode, absoluteEpisode);
-                        episodeKey = remappedKey;
-                        absoluteNumberingRemap = true;
+        // Files may use season-relative numbers, but saved episodes already use TMDb's
+        // numbering. Prefer the exact key on both fresh and cached seasons (#2105).
+        // Use the immutable map keys because the cached tags can be shared and modified.
+        if (hasFullSeason && !allEpisodes.containsKey(episodeKey) && !allEpisodes.isEmpty()) {
+            int first = Integer.MAX_VALUE;
+            for (String key : allEpisodes.keySet()) {
+                String[] parts = key.split("\\|");
+                if (parts.length != 4) continue;
+                try {
+                    if (Integer.parseInt(parts[1]) == keySeasonValue) {
+                        first = Math.min(first, Integer.parseInt(parts[2]));
                     }
+                } catch (NumberFormatException ignored) {}
+            }
+            if (first != Integer.MAX_VALUE && first != 1) {
+                int absoluteEpisode = first + requestedEpisode - 1;
+                String remappedKey = showId + "|" + keySeasonValue + "|" + absoluteEpisode + "|" + resultLanguage;
+                if (allEpisodes.containsKey(remappedKey)) {
+                    if (log.isDebugEnabled()) log.debug("getDetailsInternal: remapping s{}e{} to absolute e{}",
+                            keySeasonValue, requestedEpisode, absoluteEpisode);
+                    episodeKey = remappedKey;
                 }
             }
         }
@@ -885,7 +853,7 @@ public class ShowScraper4 extends BaseScraper2 {
                 if (log.isDebugEnabled()) log.debug("getDetailsInternal: no season 0 fallback match found for '{}'", episodeTitleHint);
             }
         }
-        // Note: when absoluteNumberingRemap is set, returnValue already carries TMDb's own
+        // After remapping, returnValue already carries TMDb's own
         // absolute episode_number (set by ShowIdEpisodes.getEpisodes from the matched
         // TvEpisode) rather than the file's local per-season numbering. This is intentional:
         // it keeps the stored season/episode consistent with TMDb (matching how TMDb's own

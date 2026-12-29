@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
+import android.os.Bundle;
 
 import androidx.preference.PreferenceManager;
 
@@ -20,6 +21,8 @@ import com.archos.mediaprovider.video.ScraperStore;
 import com.archos.mediaprovider.video.VideoProvider;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediascraper.preprocess.SearchInfo;
+import com.archos.mediascraper.xml.MovieScraper3;
+import com.archos.mediascraper.xml.ShowScraper4;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -45,7 +48,8 @@ import static org.robolectric.util.ReflectionHelpers.setStaticField;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class, shadows = {
         AutoScrapeTraktTest.ConnectedNetwork.class, AutoScrapeTraktTest.TestNfo.class,
-        AutoScrapeTraktTest.TestScraper.class})
+        AutoScrapeTraktTest.TestScraper.class, AutoScrapeTraktTest.MovieRefresh.class,
+        AutoScrapeTraktTest.ShowRefresh.class})
 public class AutoScrapeTraktTest {
     private static final List<String> lookups = new ArrayList<>();
     private Application app;
@@ -117,6 +121,42 @@ public class AutoScrapeTraktTest {
         awaitWorker();
         assertEquals(Arrays.asList("Missing.mkv", "Missing.mkv"), lookups);
         assertNull(shadowOf(app).getNextStartedService());
+    }
+
+    @Test public void knownEpisodeMissAndMissingShowIdDoNotRestartRescrapeAll() throws Exception {
+        addFile(71, "Film");
+        addFile(72, "Pilot");
+        addFile(73, "Special");
+        db.execSQL("INSERT INTO movie(video_id,name_movie,m_online_id) VALUES(71,'Film',42)");
+        db.execSQL("INSERT INTO show(_id,name_show,s_online_id) VALUES(1,'Series',55),(2,'Legacy',NULL)");
+        db.execSQL("INSERT INTO episode(video_id,name_episode,season_episode,number_episode,show_episode,e_online_id)"
+                + " VALUES(72,'Pilot',1,1,1,501),(73,'Special',0,1,2,502)");
+
+        service.startScraping(true, false);
+        awaitWorker();
+
+        assertEquals(Arrays.asList("movie:42", "show:55"), lookups);
+        assertEquals(2, AutoScrapeService.sNumberOfFilesNotScraped);
+        assertEquals(2, DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM episode WHERE "
+                + "(video_id=72 AND name_episode='Pilot' AND e_online_id=501) OR "
+                + "(video_id=73 AND name_episode='Special' AND e_online_id=502)", null));
+        assertSynced(1);
+    }
+
+    @Implements(value = MovieScraper3.class, isInAndroidSdk = false)
+    public static class MovieRefresh {
+        @Implementation protected ScrapeDetailResult getDetailsInternal(SearchResult search, Bundle options) {
+            lookups.add("movie:" + search.getId());
+            return new ScrapeDetailResult(movie("Film"), true, null, ScrapeStatus.OKAY, null);
+        }
+    }
+
+    @Implements(value = ShowScraper4.class, isInAndroidSdk = false)
+    public static class ShowRefresh {
+        @Implementation protected ScrapeDetailResult getDetailsInternal(SearchResult search, Bundle options) {
+            lookups.add("show:" + search.getId());
+            return new ScrapeDetailResult(null, false, null, ScrapeStatus.NOT_FOUND, null);
+        }
     }
 
     private void addFile(int id, String title) {

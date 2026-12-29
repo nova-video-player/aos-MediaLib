@@ -73,7 +73,16 @@ earlier scrape cannot satisfy that lookup.
 Automatic scraping may reuse cached results. A single-episode refresh fetches
 only the episode or season it needs. **Settings → Rescrape all** may share show
 and season responses across files within one pass. A new pass starts fresh.
-See [issue #1838](https://github.com/nova-video-player/aos-AVP/issues/1838) and
+For known episodes, **Rescrape all** looks up the stored TMDb series ID
+(`s_online_id`) with each episode's season and number. The episode's own
+`e_online_id` identifies an individual episode. A missing series ID, failed
+request or response for a different series leaves the existing match intact.
+An episode placeholder without a positive episode ID cannot replace a known
+match. TMDb show and season lookups report timeouts, connection failures and
+HTTP 5xx responses as `ERROR_PARSER`. The worker counts the episode as
+attempted. These failures do not trigger another pass. You can run
+**Rescrape all** again later. See the [#2105 analysis](issue_2105_analysis.md),
+[issue #1838](https://github.com/nova-video-player/aos-AVP/issues/1838) and
 [ManualShowRefreshTest](../test/java/com/archos/mediascraper/xml/ManualShowRefreshTest.java).
 
 ---
@@ -348,8 +357,10 @@ Some long-running shows (mostly anime split into arbitrary TMDb "seasons") numbe
 `ShowScraper4.getDetailsInternal()` detects and corrects this purely from data, with no genre/media-type gating:
 
 1. **Single-episode 404**: if the direct per-episode lookup returns `NOT_FOUND`, the full season is fetched and its first episode's `episode_number` is checked. If it isn't `1`, the requested episode is remapped to the equivalent absolute number (`firstEpisode.episode_number + requestedEpisode - 1`) and looked up again in the fetched season.
-2. **Full-season fetches** (`getAllEpisodes` and season-only fetches): the same first-episode check runs unconditionally right after the season is fetched, since these paths never 404 per-episode but would otherwise silently fail the later `allEpisodes.get(episodeKey)` lookup in `buildTag()` for absolutely-numbered seasons.
-3. **`sEpisodeCache` cache hit**: a season already cached from an earlier request skips the fetch paths above entirely, so the same detection is redone against the cached map — deriving the season's minimum episode number from the map's own keys (`showId|season|episode|language`, TMDb's real numbers) rather than from the cached `EpisodeTags` objects' `getSeason()`/`getEpisode()`, since those objects are shared across requests and must not be used as a numbering source of truth.
+2. **Full-season fetches** (`getAllEpisodes` and season-only fetches) use the exact episode key first. Only a missing key permits conversion. In a season numbered 27–100, a stored S02E30 must remain episode 30, while a local S02E04 can resolve to episode 30.
+3. **`sEpisodeCache` cache hits** use the same lookup as fresh seasons. Both derive the minimum episode number from the map keys (`showId|season|episode|language`). The cached `EpisodeTags` objects are shared across requests and may have been modified.
+
+New filenames can be ambiguous. For *Hunter x Hunter* season 2, `S02E63` matches TMDb episode 63 directly, so Nova selects it even if the filename meant the season's 63rd episode (TMDb episode 125).
 
 In all three cases, once the absolute episode is resolved, its `episodeKey` (built from TMDb's real season/episode numbers) is substituted so `buildTag()`'s map lookup succeeds instead of falling through to an empty tag. The returned `EpisodeTags` keeps TMDb's own absolute `episode_number` (set by `ShowIdEpisodes.getEpisodes()` from the matched `TvEpisode`, same as any normally-matched episode) rather than being renumbered back to the file's local per-season numbering: this matches how TMDb's own season page numbers these episodes, and keeps downstream season grouping and next-episode navigation (which key purely off the stored season/episode database columns) self-consistent. Since the shared cache entry is never mutated for this — the resolved tag is simply returned as-is — there is no risk of corrupting it for later lookups of that season.
 

@@ -202,6 +202,18 @@ uses the listing-error path and preserves indexed rows under that directory.
 A successful empty listing, or a successful parent listing that omits a child,
 still allows cleanup of missing files even while a router disk is remounting.
 
+Pending batch scans continue in the background. Each accepted scan must read
+the complete prescan cursor before traversal. For path-based shares, keep all
+matching scan rows for cleanup, including duplicates. When two listed URIs
+decode to the same path, keep each file's own row or insert a new one.
+Wait until traversal ends before treating a different spelling as a legacy
+URI. Only a single listed spelling can claim an absent, unprotected row.
+Prefer a linked library row with saved state, then a linked row without
+state, then the oldest row within a tie. If only empty
+scan records remain, index the listed file again. A listing failure protects
+every copy in that subtree. Background scans also finish matching subtitles
+to videos. See the [#2105 analysis](issue_2105_analysis.md).
+
 If an indexed root has been permanently deleted, repeated scans of that
 unresolved root retain its rows. Each such scan from `NetworkAutoRefresh`
 records `AUTO_RESCAN_ERROR = -1`; standalone scans record an error only when

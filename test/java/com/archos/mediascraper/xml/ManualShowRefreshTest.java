@@ -192,6 +192,30 @@ public class ManualShowRefreshTest {
     }
 
     @Test
+    public void absoluteSeasonKeepsExistingNumbersAndRemapsOnlyMissingOnes() {
+        Bundle options = new Bundle();
+        options.putInt(Scraper.ITEM_REQUEST_BASIC_VIDEO, 1);
+        options.putInt(Scraper.ITEM_REQUEST_ALL_EPISODES, 2);
+        options.putInt(Scraper.ITEM_REQUEST_SEASON, 2);
+        result.getExtra().putString(ShowUtils.SEASON, "2");
+        scraper.beginMetadataRefreshPass();
+        for (int requested : new int[]{30, 4}) {
+            result.getExtra().putString(ShowUtils.EPNUM, String.valueOf(requested));
+            options.putInt(Scraper.ITEM_REQUEST_EPISODE, requested);
+            for (boolean refresh : new boolean[]{true, false}) {
+                options.putBoolean(Scraper.ITEM_REQUEST_REFRESH_SHOW_METADATA, refresh);
+                ScrapeDetailResult detail = scraper.getDetailsInternal(result, options);
+                assertTrue(detail.isOkay());
+                EpisodeTags tags = (EpisodeTags) detail.tag;
+                assertEquals(2, tags.getSeason());
+                assertEquals(30, tags.getEpisode());
+                assertEquals(30, tags.getOnlineId());
+            }
+        }
+        assertEquals(1, seasonRequests);
+    }
+
+    @Test
     public void individualEpisodeRefreshFetchesOnlyItsRequestedDetails() {
         Bundle options = new Bundle();
         options.putBoolean(Scraper.ITEM_REQUEST_BASIC_VIDEO, true);
@@ -259,6 +283,10 @@ public class ManualShowRefreshTest {
                         seasonRequests++;
                         status = 503;
                         json = "{}";
+                    } else if (path.endsWith("/tv/1838/season/2")) {
+                        seasonRequests++;
+                        json = "{\"season_number\":2,\"episodes\":[" + episodeJson(2, 27) + ","
+                                + episodeJson(2, 30) + "," + episodeJson(2, 56) + "]}";
                     } else {
                         throw new AssertionError("Unexpected TMDB request " + path);
                     }
@@ -271,7 +299,11 @@ public class ManualShowRefreshTest {
     }
 
     private String episodeJson(int episode) {
-        return "{\"id\":" + episode + ",\"name\":\"Episode\",\"season_number\":1,"
+        return episodeJson(1, episode);
+    }
+
+    private String episodeJson(int season, int episode) {
+        return "{\"id\":" + episode + ",\"name\":\"Episode\",\"season_number\":" + season + ","
                 + "\"episode_number\":" + episode + ",\"vote_average\":5,"
                 + "\"overview\":\"Episode " + revision + "\",\"still_path\":\"/still.jpg\"}";
     }

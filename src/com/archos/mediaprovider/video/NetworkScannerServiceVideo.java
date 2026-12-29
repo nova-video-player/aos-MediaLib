@@ -73,9 +73,11 @@ import com.archos.mediaprovider.video.VideoStore.Video.VideoColumns;
 import com.archos.mediascraper.BaseTags;
 import com.archos.mediascraper.NfoParser;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static android.net.wifi.WifiManager.WIFI_MODE_FULL;
@@ -751,31 +753,39 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                         escapeLike(path),
                         escapeLike(encodedPath),
                         escapeLike(decodedDirPath)};
-                Cursor prescan = cr.query(VideoStoreInternal.FILES_SCANNED, PrescanItem.PROJECTION, IN_FOLDER_SELECT, selectionArgs, null);
-                // hashmap to contain all knows files + data, keyed by path
-                HashMap<String, PrescanItem> prescanItemsMap = new HashMap<String, NetworkScannerServiceVideo.PrescanItem>();
-                // index by decoded path so a row stored with percent-encoded spaces still matches the
-                // canonical path; when several rows map to the same file keep the oldest one (lowest _id)
-                HashMap<String, PrescanItem> decodedPrescanItemsMap = new HashMap<String, NetworkScannerServiceVideo.PrescanItem>();
-                if (prescan != null) {
-                    while (prescan.moveToNext() && isForeground) {
+                HashMap<String, PrescanItem> prescanItemsMap = new HashMap<>();
+                HashMap<String, PrescanItem> decodedPrescanItemsMap = new HashMap<>();
+                // Path lookups select one owner, but cleanup must see every duplicate (#2105).
+                // UPnP keeps its existing one-entry-per-object semantics across folders.
+                List<PrescanItem> pathItems = new ArrayList<>();
+                try (Cursor prescan = cr.query(VideoStoreInternal.FILES_SCANNED, PrescanItem.PROJECTION,
+                        IN_FOLDER_SELECT, selectionArgs, null)) {
+                    if (prescan == null) throw new SQLiteException("Network prescan returned no cursor");
+                    // Pending scans continue in the background. A partial snapshot would turn
+                    // existing paths into inserts and leave missing paths out of cleanup.
+                    while (prescan.moveToNext()) {
                         PrescanItem item = new PrescanItem(prescan);
                         if (upnpUri != null && !item._data.startsWith(upnpUri)) { // if this isn't in folder about to be listed, we won't need to delete it
                             item.needsDelete = false;
                         }
                         if (log.isTraceEnabled()) log.trace("doScan: prescan item._data {}", item._data);
-                        if (item.unique_id != null && !item.unique_id.isEmpty())
+                        if (upnpUri == null) {
+                            pathItems.add(item);
+                            // An ignored duplicate insert can leave only an empty files
+                            // record. If no owner survives, let traversal reinsert the file.
+                            if (item.ownerRank == 0) continue;
+                        }
+                        if (item.unique_id != null && !item.unique_id.isEmpty()) {
                             prescanItemsMap.put(item.unique_id, item);
-                        else
+                        } else if (item.preferredOver(prescanItemsMap.get(item._data))) {
                             prescanItemsMap.put(item._data, item);
+                        }
                         if (item._data != null) {
                             String decodedPath = FileUtils.decodeUri(Uri.parse(item._data));
-                            PrescanItem kept = decodedPrescanItemsMap.get(decodedPath);
-                            if (kept == null || item._id < kept._id)
+                            if (item.preferredOver(decodedPrescanItemsMap.get(decodedPath)))
                                 decodedPrescanItemsMap.put(decodedPath, item);
                         }
                     }
-                    prescan.close();
                 }
               
                 boolean nfoScanEnabled = NfoParser.isNetworkNfoParseEnabled(this);
@@ -789,7 +799,9 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 final String server = extractSmbServer(f.getUri());
                 final long serverId = getLightIndexServerId(server);
                 FileVisitListener fileVisitListener = new FileVisitListener(
-                        mBlacklist, prescanItemsMap, decodedPrescanItemsMap, nfoScanEnabled, bulkHandler, serverId, this);
+                        mBlacklist, prescanItemsMap, decodedPrescanItemsMap,
+                        upnpUri == null ? pathItems : prescanItemsMap.values(),
+                        nfoScanEnabled, bulkHandler, serverId, this);
 
                 FileVisitor.visit(f, RECURSION_LIMIT, fileVisitListener);
                 boolean traversalHadError = fileVisitListener.hadListingError();
@@ -965,6 +977,8 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         private final BulkOperationHandler mBulkHandler;
         private final HashMap<String, PrescanItem> mPrescanItemsMap;
         private final HashMap<String, PrescanItem> mDecodedPrescanItemsMap;
+        private final Collection<PrescanItem> mDeletionCandidates;
+        private final Map<PrescanItem, Map<String, MetaFile2>> mPendingAliases = new HashMap<>();
         private final List<MetaFile2> mLastPlayedDbs = new ArrayList<MetaFile2>();
         private final boolean mNfoScanEnabled;
         private final long mServerId;
@@ -976,11 +990,13 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
         public FileVisitListener(Blacklist blacklist, HashMap<String, PrescanItem> prescanItemsMap,
                 HashMap<String, PrescanItem> decodedPrescanItemsMap,
+                Collection<PrescanItem> deletionCandidates,
                 boolean nfoScanEnabled, BulkOperationHandler bulkHandler, long serverId, NetworkScannerServiceVideo service) {
             if (log.isDebugEnabled()) log.debug("FileVisitListener: serverId={}", serverId);
             mBlacklist = blacklist;
             mPrescanItemsMap = prescanItemsMap;
             mDecodedPrescanItemsMap = decodedPrescanItemsMap;
+            mDeletionCandidates = deletionCandidates;
             mNfoScanEnabled = nfoScanEnabled;
             mBulkHandler = bulkHandler;
             mServerId = serverId;
@@ -1069,23 +1085,22 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             }
             if (log.isTraceEnabled()) log.trace("FileVisitListener.onFile: File {}", file.getUri().toString());
             String p = file.getUri().toString();
-            PrescanItem existingItem = null;
-            String uniqueId = "";
-            //special case for upnp : use unique id
-            if(file instanceof UpnpFile2){
-                if (log.isDebugEnabled()) log.debug("FileVisitListener.onFile: File is upnp {}", ((UpnpFile2)file).getUniqueHash());
-                uniqueId = ((UpnpFile2)file).getUniqueHash();
-                existingItem = mPrescanItemsMap.get(uniqueId);
+            if (file instanceof UpnpFile2 upnp) {
+                String uniqueId = upnp.getUniqueHash();
+                reconcileFile(file, uniqueId, mPrescanItemsMap.get(uniqueId));
+                return;
             }
-            else{
-                existingItem = mPrescanItemsMap.get(p);
-                if (existingItem == null) {
-                    // a row stored by an earlier release may have its path percent-encoded: match on the
-                    // decoded path so the file is updated in place instead of being inserted again
-                    existingItem = mDecodedPrescanItemsMap.get(FileUtils.decodeUri(file.getUri()));
-                }
-                uniqueId = p;
+            PrescanItem exact = mPrescanItemsMap.get(p);
+            PrescanItem decoded = mDecodedPrescanItemsMap.get(FileUtils.decodeUri(file.getUri()));
+            if (decoded != null && decoded != exact && decoded.preferredOver(exact)) {
+                // The other spelling may itself appear later in the listing (#2105).
+                mPendingAliases.computeIfAbsent(decoded, key -> new HashMap<>()).put(p, file);
+                return;
             }
+            reconcileFile(file, p, exact);
+        }
+
+        private void reconcileFile(MetaFile2 file, String uniqueId, PrescanItem existingItem) {
             if (log.isTraceEnabled()) log.trace("FileVisitListener.onFile: existingItem {}", existingItem);
             if ((existingItem) != null) {
                 // file was already scanned, it does not need to be deleted
@@ -1097,8 +1112,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 if (Math.abs(knownDate - newDate) > 3 || !file.getUri().toString().equals(existingItem._data)) {
                     if (log.isDebugEnabled()) log.debug("FileVisitListener.onFile: Updating {}", file.getName());
                     // file has changed - add the update
-                    mBulkHandler.addUpdate(new FileScanInfo(file, mStorageId),
-                            existingItem._id);
+                    mBulkHandler.addUpdate(new FileScanInfo(file, mStorageId), existingItem._id);
                 }
             } else if(!mAlreadyAddedUpnpFiles.contains(uniqueId)){
                 // file is new, add as insert
@@ -1118,9 +1132,24 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         @Override
         public void onStop(MetaFile2 root) {
             if (log.isDebugEnabled()) log.debug("onStop");
+            List<Pair<FileScanInfo, Long>> pathChanges = new ArrayList<>();
+            mPendingAliases.forEach((owner, aliases) -> {
+                // Only one listed spelling and an absent owner can establish a rename.
+                // An exact visit or a failed listing already cleared needsDelete.
+                aliases.forEach((path, file) -> {
+                    PrescanItem exact = mPrescanItemsMap.get(path);
+                    if (owner.needsDelete && aliases.size() == 1 && (exact == null || exact.needsDelete)) {
+                        owner.needsDelete = false;
+                        pathChanges.add(Pair.create(new FileScanInfo(file, mStorageId), owner._id));
+                    } else {
+                        reconcileFile(file, path, exact);
+                    }
+                });
+            });
+
             // Count total files that need deletion
             int totalNeedsDelete = 0;
-            for (PrescanItem item : mPrescanItemsMap.values()) {
+            for (PrescanItem item : mDeletionCandidates) {
                 if (item.needsDelete) {
                     totalNeedsDelete++;
                 }
@@ -1137,7 +1166,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
                 try {
                     DeleteString deletes = new DeleteString();
-                    for (PrescanItem item : mPrescanItemsMap.values()) {
+                    for (PrescanItem item : mDeletionCandidates) {
                         if (item.needsDelete) {
                             deletes.add(item._id);
                             if (deletes.getCount() == DELETE_BATCH_SIZE) {
@@ -1163,6 +1192,10 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 }
             }
 
+            // Free conflicting files._data values before the update trigger renames an owner.
+            for (Pair<FileScanInfo, Long> change : pathChanges) {
+                mBulkHandler.addUpdate(change.first, change.second);
+            }
             // force execution of all pending operations
             mBulkHandler.executePending();
         }
@@ -1184,7 +1217,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 decodedPrefix = decodedPrefix + "/";
             }
             log.warn("onListingError: skip deletions under {} due to traversal error", prefix);
-            for (PrescanItem item : mPrescanItemsMap.values()) {
+            for (PrescanItem item : mDeletionCandidates) {
                 if (item._data == null) {
                     continue;
                 }
@@ -1395,7 +1428,8 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             c = cr.query(uri, PROJ_ID_DATA_SIZE, SEL_NEW_VIDS_N_SUBS, null, sortOrder);
             if (c != null) {
                 String lastBucket = null;
-                while (c.moveToNext() & isForeground) {
+                // Finish each subtitle bucket even if a pending batch moves to the background.
+                while (c.moveToNext()) {
                     long id = c.getLong(0);
                     String file = c.getString(1);
                     long size = c.getLong(2);
@@ -1538,12 +1572,22 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             MediaColumns.DATA,
             MediaColumns.DATE_MODIFIED,
             VideoStore.Video.VideoColumns.ARCHOS_UNIQUE_ID, //special for upnp
+            // The same URI may have two spellings. Prefer a library entry with saved
+            // state (2) over a plain entry (1) or an ignored duplicate insert (0).
+            "COALESCE((SELECT CASE WHEN _id IS NULL THEN 0 "
+                    + "WHEN ArchosMediaScraper_id > 0 OR Archos_bookmark > 0 "
+                    + "OR bookmark > 0 OR Archos_lastTimePlayed > 0 OR Archos_favorite_track <> 0 "
+                    + "OR Archos_traktSeen <> 0 OR Archos_traktResume <> 0 OR Archos_traktLibrary <> 0 "
+                    + "OR Archos_hiddenByUser <> 0 OR Archos_title <> '' "
+                    + "THEN 2 ELSE 1 END FROM files WHERE remote_id = files_scanned._id + "
+                    + VideoOpenHelper.SCANNED_ID_OFFSET + "), 0) AS owner_rank",
         };
 
         public final long _id;
         public String _data;
         public final long date_modified;
         public final String unique_id;
+        private final int ownerRank;
         // if false then file stayed untouched
         public boolean needsDelete = true;
 
@@ -1553,12 +1597,19 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 _data = c.getString(1);
                 date_modified = c.getLong(2);
                 unique_id = c.getString(3);
+                ownerRank = c.getInt(4);
             } else {
                 _id = -1;
                 _data = null;
                 date_modified = -1;
                 unique_id = null;
+                ownerRank = 0;
             }
+        }
+
+        boolean preferredOver(PrescanItem other) {
+            if (other == null) return true;
+            return ownerRank != other.ownerRank ? ownerRank > other.ownerRank : _id < other._id;
         }
     }
 
