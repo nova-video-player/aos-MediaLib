@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -43,7 +45,7 @@ public enum BlacklistedDbAdapter {
     public static final String KEY_PATH = "path";
     public static final String KEY_ROWID = "_id";
 
-    private static final String DATABASE_NAME = "blacklisteds_db";
+    private static final String DATABASE_NAME = ProfileStorage.name("blacklisteds_db");
     private static final String DATABASE_VIDEO_TABLE = "blacklisteds_table_video";
 
     private static final String DATABASE_CREATE_VIDEO =

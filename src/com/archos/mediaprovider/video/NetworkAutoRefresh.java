@@ -15,6 +15,7 @@
 package com.archos.mediaprovider.video;
 
 import com.archos.filecorelibrary.NetworkHost;
+import com.archos.filecorelibrary.ProfileStorage;
 
 import android.app.Application;
 import android.content.BroadcastReceiver;
@@ -67,6 +68,11 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
     // so it does not protect against overlapping scan batches — that is pre-existing behaviour.
     private static final AtomicBoolean sRescanInProgress = new AtomicBoolean(false);
     private static Application mApplication;
+    private static boolean checkOnNextForeground;
+
+    public static void checkAfterProfileSwitch() {
+        checkOnNextForeground = true;
+    }
 
     public static final String ACTION_RESCAN_INDEXED_FOLDERS = "com.archos.mediaprovider.video.NetworkAutoRefresh";
     public static final String ACTION_FORCE_RESCAN_INDEXED_FOLDERS = "com.archos.mediaprovider.video.NetworkAutoRefresh_force";
@@ -75,8 +81,8 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
 
     public static final String AUTO_RESCAN_STARTING_TIME_PREF = "auto_rescan_starting_time";
     public static final String AUTO_RESCAN_PERIOD = "auto_rescan_period";
-    public static final String AUTO_RESCAN_LAST_SCAN = "auto_rescan_last_scan";
-    public static final String AUTO_RESCAN_ERROR = "auto_rescan_error";
+    public static final String AUTO_RESCAN_LAST_SCAN = ProfileStorage.name("auto_rescan_last_scan");
+    public static final String AUTO_RESCAN_ERROR = ProfileStorage.name("auto_rescan_error");
     public static final int AUTO_RESCAN_ERROR_UNABLE_TO_REACH_HOST = -1;
     public static final int AUTO_RESCAN_ERROR_NO_WIFI = -2;
 
@@ -137,7 +143,8 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
             if (log.isDebugEnabled()) log.debug("onReceive: skipping rescan : {} period = {} is scanning ? {}", S, pref.getInt(AUTO_RESCAN_PERIOD, 0), String.valueOf(com.archos.mediaprovider.video.NetworkScannerReceiver.isScannerWorking()));
             return;
         }
-        pref.edit().putLong(AUTO_RESCAN_LAST_SCAN, System.currentTimeMillis()).commit();
+        boolean changesOnly = intent.getBooleanExtra(NetworkScannerServiceVideo.CHANGES_ONLY, false);
+        if (!changesOnly) pref.edit().putLong(AUTO_RESCAN_LAST_SCAN, System.currentTimeMillis()).commit();
         if (log.isDebugEnabled()) log.debug("onReceive: received rescan intent");
         // Use getRescanUris() which opens a local DatabaseHelper, copies results, and closes:
         // avoids touching the singleton ShortcutDbAdapter.VIDEO mDb from a background thread.
@@ -194,7 +201,8 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
                         boolean scheduled = handler.postDelayed(() -> {
                             Intent refreshIntent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FILE, scanUri);
                             refreshIntent.putExtra(NetworkScannerServiceVideo.RECORD_ON_FAIL_PREFERENCE, AUTO_RESCAN_ERROR);
-                            refreshIntent.putExtra(NetworkScannerServiceVideo.RECORD_END_OF_SCAN_PREFERENCE, AUTO_RESCAN_LAST_SCAN);
+                            if (changesOnly) refreshIntent.putExtra(NetworkScannerServiceVideo.CHANGES_ONLY, true);
+                            else refreshIntent.putExtra(NetworkScannerServiceVideo.RECORD_END_OF_SCAN_PREFERENCE, AUTO_RESCAN_LAST_SCAN);
                             refreshIntent.putExtra(NetworkScannerServiceVideo.EXTRA_SCAN_BATCH_ID, scanBatchId);
                             refreshIntent.setPackage(appContext.getPackageName());
                             appContext.sendBroadcast(refreshIntent);
@@ -297,7 +305,15 @@ public class NetworkAutoRefresh extends BroadcastReceiver implements DefaultLife
     public void onStart(@NonNull LifecycleOwner owner) {
         if (log.isDebugEnabled()) log.debug("onStop: lifecycle foreground");
         isForeground = true;
-        if (autoRescanAtStart(mApplication)) {
+        if (checkOnNextForeground) {
+            checkOnNextForeground = false;
+            Intent check = new Intent(mApplication, NetworkAutoRefresh.class)
+                    .setAction(ACTION_FORCE_RESCAN_INDEXED_FOLDERS)
+                    .putExtra(NetworkScannerServiceVideo.CHANGES_ONLY, true);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (isForeground) mApplication.sendBroadcast(check);
+            }, 1000L);
+        } else if (autoRescanAtStart(mApplication)) {
             forceRescan(mApplication);
         }
     }

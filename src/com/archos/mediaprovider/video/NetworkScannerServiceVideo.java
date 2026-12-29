@@ -15,6 +15,7 @@
 package com.archos.mediaprovider.video;
 
 import com.archos.filecorelibrary.NetworkHost;
+import com.archos.filecorelibrary.ProfileStorage;
 
 import android.annotation.SuppressLint;
 import android.app.Notification;
@@ -109,6 +110,8 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     private static final int MESSAGE_KILL = 1;
     private static final int MESSAGE_DO_SCAN = 2;
     private static final int MESSAGE_DO_UNSCAN = 3;
+    static final String CHANGES_ONLY = "com.archos.extra.SCAN_CHANGES_ONLY";
+
     public static final String RECORD_ON_FAIL_PREFERENCE = "record_on_fail_preference_extra";
     public static final String RECORD_END_OF_SCAN_PREFERENCE = "record_on_end_preference_extra";
     // Identifies the network scan batch a scan belongs to (see AutoScrapeService batch accounting).
@@ -176,7 +179,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             int pendingScans = com.archos.mediascraper.AutoScrapeService.getNetworkScanCount();
             if (isForeground || pendingScans > 0) {
                 if (log.isDebugEnabled()) log.debug("startIfHandles: starting service (isForeground={}, pendingScans={})", isForeground, pendingScans);
-                context.startService(serviceIntent);
+                context.startService(ProfileStorage.tagCommand(serviceIntent));
             } else {
                 if (log.isDebugEnabled()) log.debug("startIfHandles: app in background and no pending scans, ignoring");
             }
@@ -299,6 +302,10 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && !ProfileStorage.ownsCommand(intent)) {
+            stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
         // intents delivered here
         if (log.isDebugEnabled()) log.debug("onStartCommand:{} flags:{} startId:{} getAction {}", intent, flags, startId, ((intent != null) ? intent.getAction() : "null"));
         
@@ -328,6 +335,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 Message m = mHandler.obtainMessage(MESSAGE_DO_SCAN, startId, flags, data);
                 Bundle scanData = new Bundle();
                 scanData.putLong(EXTRA_SCAN_BATCH_ID, batchId);
+                scanData.putBoolean(CHANGES_ONLY, intent.getBooleanExtra(CHANGES_ONLY, false));
                 m.setData(scanData);
                 mHandler.sendMessage(m);
             } else {
@@ -390,6 +398,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 break;
             case MESSAGE_DO_SCAN:
                 uri = (Uri) msg.obj;
+                boolean changesOnly = msg.getData().getBoolean(CHANGES_ONLY);
                 key = uri.toString();
                 if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_DO_SCAN {}", uri);
                 int pendingScans = com.archos.mediascraper.AutoScrapeService.getNetworkScanCount();
@@ -398,7 +407,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 if (isForeground || pendingScans > 0) {
                     if (log.isDebugEnabled()) log.debug("handleMessage: processing scan (isForeground={}, pendingScans={})", isForeground, pendingScans);
                     mScanThread = new Thread(() -> {
-                        doScan(uri, scanBatchId);
+                        doScan(uri, scanBatchId, changesOnly);
                         // *** Send MESSAGE_KILL after doScan() completes ***
                         if (isHandlerThreadAlive()) {
                             mHandler.post(() -> mHandler.obtainMessage(MESSAGE_KILL, msg.arg1, msg.arg2).sendToTarget());
@@ -630,12 +639,16 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     /** scans files into our db */
     void doScan(Uri what, long batchId) {
         if (log.isDebugEnabled()) log.debug("doScan {} (batch {})", what, batchId);
+        doScan(what, batchId, false);
+    }
+
+    private void doScan(Uri what, long batchId, boolean changesOnly) {
         LoaderUtils.beginNetworkScan();
         long start = log.isDebugEnabled() ? System.currentTimeMillis() : 0;
         boolean scanResolved = false;
         boolean scanHadDbError = false;
         try {
-            ScanResult result = performScan(what);
+            ScanResult result = performScan(what, changesOnly);
             scanResolved = result.resolved;
             scanHadDbError = result.hadDbError;
         } finally {
@@ -687,12 +700,17 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     private String mCurrentRootUri = null;
 
     ScanResult performScan(Uri what) {
+        return performScan(what, false);
+    }
+
+    private ScanResult performScan(Uri what, boolean changesOnly) {
         mFoundFiles = 0;
         sFilesFoundCount = 0;
         sRemainingDeletes = 0;
         sIsDeleting = false;
         MetaFile2 f = null;
         boolean scanHadDbError = false;
+        boolean changed = false;
         try {
             f = MetaFileFactoryWithUpnp.getMetaFileForUrl(what);
         } catch (Exception e) {
@@ -819,10 +837,12 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 int deleteCount = bulkHandler.getDeletesHandled();
                 if (log.isDebugEnabled()) log.debug("added:{} modified:{} deleted:{}", insertCount, updateCount, deleteCount);
 
-                int newSubs = handleSubtitles(cr);
-                if (log.isDebugEnabled()) log.debug("added subtitles:{}", newSubs);
-                // send a "done" notification
-                WrapperChannelManager.refreshChannels(this);
+                changed = insertCount != 0 || updateCount != 0 || deleteCount != 0;
+                if (!changesOnly || changed) {
+                    int newSubs = handleSubtitles(cr);
+                    if (log.isDebugEnabled()) log.debug("added subtitles:{}", newSubs);
+                    WrapperChannelManager.refreshChannels(this);
+                }
                 Intent intent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FINISHED, what);
                 intent.setPackage(ArchosUtils.getGlobalContext().getPackageName());
                 sendBroadcast(intent);
@@ -877,7 +897,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         }
 
         // resolved successfully when the target was reachable and no database error occurred
-        return new ScanResult(targetResolved && !scanHadDbError, scanHadDbError);
+        return new ScanResult(targetResolved && !scanHadDbError && (!changesOnly || changed), scanHadDbError);
     }
 
     public static String[] formatNotificationBody(String rootUriStr, String currentPathStr) {

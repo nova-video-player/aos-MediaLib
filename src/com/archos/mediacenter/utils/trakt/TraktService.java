@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils.trakt;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.app.Service;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -143,35 +145,36 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     private static final long TRAKT_SYNC_DELAY = 30; // in sec
 
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY = "trakt_last_activity";
-    public static final String PREFERENCE_TRACK_LAST_ACTIVITY_MOVIE = "trakt_last_activity_movie";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_MOVIE_WATCHED = "trakt_last_activity_movie_watched";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_MOVIE_PAUSED = "trakt_last_activity_movie_paused";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE = "trakt_last_activity_episode";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE_WATCHED = "trakt_last_activity_episode_watched";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE_PAUSED = "trakt_last_activity_episode_paused";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_LIST = "trakt_last_activity_list";
-    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_TIME_CHECKED_UTC = "trakt_last_activity_time_checked_utc";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_WATCHED = "trakt_last_time_sync_to_db_watched";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS = "trakt_last_time_sync_to_db_progress";
-    private static final String PREFERENCE_RESUME_SCAN_REVISION = "resume_scan_revision";
-    static final String PREFERENCE_TRAKT_SYNCED_RESUME_SCAN = "trakt_synced_resume_scan";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_WATCHED = "trakt_last_time_sync_watched";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_PROGRESS = "trakt_last_time_sync_progress";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_LIST = "trakt_last_time_sync_list";
-    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_LIST = "trakt_last_time_sync_to_db_list";
-    public static final String PREFERENCE_TRAKT_FIRST_SYNC_DONE = "trakt_first_sync_done";
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY = ProfileStorage.name("trakt_last_activity");
+    public static final String PREFERENCE_TRACK_LAST_ACTIVITY_MOVIE = ProfileStorage.name("trakt_last_activity_movie");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_MOVIE_WATCHED = ProfileStorage.name("trakt_last_activity_movie_watched");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_MOVIE_PAUSED = ProfileStorage.name("trakt_last_activity_movie_paused");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE = ProfileStorage.name("trakt_last_activity_episode");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE_WATCHED = ProfileStorage.name("trakt_last_activity_episode_watched");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_EPISODE_PAUSED = ProfileStorage.name("trakt_last_activity_episode_paused");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_LIST = ProfileStorage.name("trakt_last_activity_list");
+    public static final String PREFERENCE_TRAKT_LAST_ACTIVITY_TIME_CHECKED_UTC = ProfileStorage.name("trakt_last_activity_time_checked_utc");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_WATCHED = ProfileStorage.name("trakt_last_time_sync_to_db_watched");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_PROGRESS = ProfileStorage.name("trakt_last_time_sync_to_db_progress");
+    private static final String PREFERENCE_RESUME_SCAN_REVISION = ProfileStorage.name("resume_scan_revision");
+    static final String PREFERENCE_TRAKT_SYNCED_RESUME_SCAN = ProfileStorage.name("trakt_synced_resume_scan");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_WATCHED = ProfileStorage.name("trakt_last_time_sync_watched");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_PROGRESS = ProfileStorage.name("trakt_last_time_sync_progress");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_LIST = ProfileStorage.name("trakt_last_time_sync_list");
+    public static final String PREFERENCE_TRAKT_LAST_TIME_SYNC_TO_DB_LIST = ProfileStorage.name("trakt_last_time_sync_to_db_list");
+    public static final String PREFERENCE_TRAKT_FIRST_SYNC_DONE = ProfileStorage.name("trakt_first_sync_done");
     /** Outcome of the last background sync: 0=success, 1=network error, 2=auth error, 3=account locked. */
-    public static final String PREFERENCE_TRAKT_LAST_SYNC_STATUS = "trakt_last_sync_status";
+    public static final String PREFERENCE_TRAKT_LAST_SYNC = ProfileStorage.name("trakt_last_sync");
+    public static final String PREFERENCE_TRAKT_LAST_SYNC_STATUS = ProfileStorage.name("trakt_last_sync_status");
     public static final int SYNC_STATUS_SUCCESS = 0;
     public static final int SYNC_STATUS_ERROR = 4;
     public static final int SYNC_STATUS_ERROR_NETWORK = 1;
     public static final int SYNC_STATUS_ERROR_AUTH = 2;
     public static final int SYNC_STATUS_ERROR_ACCOUNT_LOCKED = 3;
     /** Number of resume-point downloads skipped in the last sync because the local file duration was unknown. */
-    public static final String PREFERENCE_TRAKT_SKIPPED_NO_DURATION = "trakt_skipped_no_duration";
+    public static final String PREFERENCE_TRAKT_SKIPPED_NO_DURATION = ProfileStorage.name("trakt_skipped_no_duration");
     /** Cumulative number of live scrobble attempts skipped because the video lacked Trakt-compatible metadata. Reset on sign-out. */
-    public static final String PREFERENCE_TRAKT_SKIPPED_NO_METADATA = "trakt_skipped_no_metadata";
+    public static final String PREFERENCE_TRAKT_SKIPPED_NO_METADATA = ProfileStorage.name("trakt_skipped_no_metadata");
 
     // Clients can check the foreground state even between service instances.
     private static volatile boolean isForeground = true;
@@ -1385,7 +1388,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                 }
                 mPreferences.edit()
                         .putInt(PREFERENCE_TRAKT_LAST_SYNC_STATUS, SYNC_STATUS_SUCCESS)
-                        .putLong("trakt_last_sync", System.currentTimeMillis() / 1000L)
+                        .putLong(PREFERENCE_TRAKT_LAST_SYNC, System.currentTimeMillis() / 1000L)
                         .putInt(PREFERENCE_TRAKT_SKIPPED_NO_DURATION, mSyncSkippedNoDuration)
                         .apply();
             default:
@@ -1842,6 +1845,11 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // A queued command may survive a profile switch and refer to a reused video ID.
+        if (intent != null && !ProfileStorage.ownsCommand(intent)) {
+            stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
         if (log.isDebugEnabled()) log.debug("Received start id {}: {}", startId, intent);
         if (intent != null) {
             int displayId = intent.getIntExtra("display_id", Display.DEFAULT_DISPLAY);
@@ -1908,7 +1916,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
         }
 
         private Intent prepareIntent(String action, VideoDbInfo videoInfo, float progress, String traktAction) {
-            Intent intent = new Intent(mContext, TraktService.class);
+            Intent intent = ProfileStorage.tagCommand(new Intent(mContext, TraktService.class));
             intent.setAction(action);
             intent.putExtra("notify", mNotify);
             intent.putExtra("display_id", getDisplayId(mContext));
@@ -1925,7 +1933,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             return intent;
         }
         private Intent prepareIntent(String action, long videoID, float progress, String traktAction){
-            Intent intent = new Intent(mContext, TraktService.class);
+            Intent intent = ProfileStorage.tagCommand(new Intent(mContext, TraktService.class));
             intent.setAction(action);
             intent.putExtra("notify", mNotify);
             intent.putExtra("display_id", getDisplayId(mContext));
