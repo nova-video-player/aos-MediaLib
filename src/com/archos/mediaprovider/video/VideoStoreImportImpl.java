@@ -161,7 +161,7 @@ public class VideoStoreImportImpl {
                 if (mCancellation.isCanceled()) return;
                 if (!snapshot.complete) throw new IncompleteImportException("Incomplete storage snapshot");
                 reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
-                copy = copySnapshotData(mCr, snapshot, null);
+                copy = copySnapshotData(mCr, snapshot);
             }
             if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
@@ -195,9 +195,6 @@ public class VideoStoreImportImpl {
         String state = Environment.getExternalStorageState();
         if (Environment.MEDIA_MOUNTED.equals(state) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)) {
             initializeImportPaths();
-            // Capture the old maximum before remapping; a remapped high id must not cause
-            // copySnapshotData to skip lower new MediaStore ids from the same import pass.
-            String maxLocal = getMaxId(mCr);
             ReconciliationSnapshot snapshot = loadMountedStorageSnapshot(
                     mCr, getMountedStorageLocations(), mCancellation);
             if (mCancellation.isCanceled()) return;
@@ -205,7 +202,7 @@ public class VideoStoreImportImpl {
             if (!awaitScan()) return;
             beforeReconciliation.run();
             LocalReconciliationResult reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
-            int copy = copySnapshotData(mCr, snapshot, maxLocal);
+            int copy = copySnapshotData(mCr, snapshot);
             if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
             if (!awaitScan()) return;
@@ -1417,6 +1414,36 @@ public class VideoStoreImportImpl {
             "storage_id"
     };
 
+    // Import only the requested MediaStore identity. Leave scan_state at zero so
+    // the regular worker can retrieve codecs, duration and artwork after playback.
+    static boolean indexSingleVideo(ContentResolver cr, String path) throws Exception {
+        MediaFileType type = ArchosMediaFile.getFileType(path);
+        if (type == null || !ArchosMediaFile.isVideoFileType(type.fileType)) return false;
+        ContentValues row = new ContentValues();
+        boolean modern = Build.VERSION.SDK_INT > Build.VERSION_CODES.O;
+        try (Cursor c = cr.query(MediaStore.Files.getContentUri("external"),
+                modern ? FILES_PROJECTION_AP : FILES_PROJECTION_BP, WHERE_FILE, new String[]{path}, null)) {
+            if (c == null || !c.moveToFirst()) return false;
+            DatabaseUtils.cursorRowToContentValues(c, row);
+        }
+        if (!path.equals(row.getAsString(MediaColumnsDATA))) return false;
+        if (modern) {
+            Integer storageId = isStoragePath(Environment.getExternalStorageDirectory().getPath() + "/", path)
+                    ? Integer.valueOf(VolumeState.STORAGE_ID_PRIMARY_VOLUME)
+                    : ExtStorageManager.getExtStorageManager().getStorageId3(path);
+            row.put("storage_id", storageId);
+        }
+        SingleVideoIndexer.insertIfMissing(cr, VideoStoreInternal.FILES_IMPORT, row);
+        ContentValues video = new ContentValues();
+        video.put(FileColumns.MEDIA_TYPE, FileColumns.MEDIA_TYPE_VIDEO);
+        video.put(MediaColumns.MIME_TYPE, type.mimeType);
+        video.put(MediaColumns.TITLE, getDefaultTitle(path));
+        cr.update(VideoStoreInternal.FILES, video,
+                "_id=? AND _data=? AND (media_type IS NULL OR media_type=0)",
+                new String[]{row.getAsString(BaseColumns._ID), path});
+        return true;
+    }
+
     /** copies data from Android's media db to ours */
     // Tracks which storage ids were seen in the latest MediaStore query so we can
     // distinguish "volume missing" from "file removed" later in the process.
@@ -1447,15 +1474,15 @@ public class VideoStoreImportImpl {
     }
 
     /** Inserts unmatched MediaStore rows already collected by reconciliation. */
-    private int copySnapshotData(ContentResolver cr, ReconciliationSnapshot snapshot,
-            String minId) {
+    int copySnapshotData(ContentResolver cr, ReconciliationSnapshot snapshot) {
         if (cr == null || snapshot == null || !snapshot.complete || mCancellation.isCanceled()) return 0;
-        long minimum = parseLong(minId, Long.MIN_VALUE);
+        // A selected video can already have a higher ID than other new files.
+        // Both import modes have a complete snapshot of the IDs we actually hold.
         BulkInserter inserter = new BulkInserter(VideoStoreInternal.FILES_IMPORT, cr, 2000);
         int pending = 0;
         for (MediaStoreIdentity identity : snapshot.mediaStoreById.values()) {
             if (!awaitScan()) break;
-            if (identity.id <= minimum || snapshot.importedIds.contains(identity.id)) continue;
+            if (snapshot.importedIds.contains(identity.id)) continue;
             ContentValues values = new ContentValues(identity.values);
             values.put(BaseColumns._ID, identity.id);
             inserter.add(values);
@@ -1579,57 +1606,6 @@ public class VideoStoreImportImpl {
             if (c != null) c.close();
         }
         return result;
-    }
-
-    private static final String[] MAX_ID_PROJ = new String[] { "max(_id)" };
-    /** helper to find the max of _id (=newest in android's db) in our db */
-    private String getMaxId(ContentResolver cr) {
-        int offset = 0;
-        String result = null;
-        int maxId = 0;
-        int highestMaxId = 0;
-        Cursor c = null;
-        try {
-            while (!mCancellation.isCanceled()) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // API>=30 requires bundle to LIMIT
-                        Bundle queryArgs = new Bundle();
-                        queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, null);
-                        queryArgs.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, null);
-                        queryArgs.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{BaseColumns._ID});
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_LIMIT, WINDOW_SIZE);
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_OFFSET, offset);
-                        c = cr.query(VideoStoreInternal.FILES_IMPORT, MAX_ID_PROJ, queryArgs, null);
-                    } else {
-                        c = cr.query(VideoStoreInternal.FILES_IMPORT, MAX_ID_PROJ, null, null, BaseColumns._ID + " DESC LIMIT " + WINDOW_SIZE + " OFFSET " + offset);
-                    }
-                    if (c != null && c.moveToFirst()) {
-                        result = c.getString(0);
-                        if (result != null) {
-                            maxId = Integer.parseInt(result);
-                            if (maxId > highestMaxId) {
-                                highestMaxId = maxId;
-                                break;
-                            }
-                        }
-                        break;
-                    }
-                    if (c == null || c.getCount() < WINDOW_SIZE) break;
-                    offset += WINDOW_SIZE;
-                    c.close();
-                } catch (Exception e) {
-                    log.error("getMaxId: exception while querying", e);
-                    break;
-                } finally {
-                    if (c != null) c.close();
-                }
-            }
-        } finally {
-            if (c != null) c.close();
-        }
-        if (log.isDebugEnabled()) log.debug("getMaxId: highestMaxId={}", highestMaxId);
-        return Integer.toString(highestMaxId);
     }
 
     /**

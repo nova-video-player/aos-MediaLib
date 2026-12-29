@@ -28,6 +28,7 @@ import android.content.UriMatcher;
 import android.content.SharedPreferences.OnSharedPreferenceChangeListener;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteQueryBuilder;
 import android.graphics.Bitmap;
@@ -1161,11 +1162,19 @@ public class VideoProvider extends ContentProvider implements DefaultLifecycleOb
             // in transaction mode with no balancing onEndTransaction().
             db.beginTransactionNonExclusive();
             boolean commitRequested = false;
-            try {
+            // A selected video can be indexed after a folder's prescan, even
+            // while that traversal is paused. Check inside the writer transaction.
+            try (SQLiteStatement seen = VideoStoreInternal.FILES_SCANNED.equals(uri)
+                    ? db.compileStatement("SELECT EXISTS(SELECT 1 FROM files_scanned WHERE _data=?)")
+                    : null) {
                 mVobHandler.onBeginTransaction();
                 int numValues = values.length;
                 int yield = 100;
                 for (int i = 0; i < numValues; i++) {
+                    if (seen != null && values[i].getAsString(MediaColumns.DATA) != null) {
+                        seen.bindString(1, values[i].getAsString(MediaColumns.DATA));
+                        if (seen.simpleQueryForLong() != 0) continue;
+                    }
                     insert(uri, values[i]);
                     if (yield-- < 0) {
                         yield = 100;

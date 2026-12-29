@@ -778,7 +778,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 // extract server id string / number
                 // Note that extractSmbServer is not smb specific...
                 final String server = extractSmbServer(f.getUri());
-                final long serverId = getLightIndexServerId(server);
+                final long serverId = getLightIndexServerId(cr, server);
                 FileVisitListener fileVisitListener = new FileVisitListener(
                         mBlacklist, prescanItemsMap, decodedPrescanItemsMap,
                         upnpUri == null ? pathItems : prescanItemsMap.values(),
@@ -1557,9 +1557,8 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         BaseColumns._ID,
     };
     /** query database to find a certain server id, if it does not exist it is created in the database */
-    private long getLightIndexServerId (String server) {
+    private static long getLightIndexServerId(ContentResolver cr, String server) {
         Uri uri = VideoStore.SmbServer.getContentUri();
-        ContentResolver cr = getContentResolver();
         String[] selectionArgs = new String[] { server };
         Cursor c = cr.query(uri, ID_PROJECTION, SMB_SERVER_SELECTION, selectionArgs, null);
         if (c != null) {
@@ -1641,6 +1640,18 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             if (other == null) return true;
             return ownerRank != other.ownerRank ? ownerRank > other.ownerRank : _id < other._id;
         }
+    }
+
+    // The selected video may be needed while a directory traversal is paused.
+    // Never enumerate the parent, reconcile siblings or run subtitle cleanup here.
+    static void indexSingleVideo(ContentResolver cr, Uri uri) throws Exception {
+        MetaFile2 file = MetaFileFactoryWithUpnp.getMetaFileForUrl(uri);
+        if (file == null || !file.isFile() || file.isDirectory()) return;
+        FileScanInfo info = new FileScanInfo(file, FileVisitListener.getStorageId(uri.toString()));
+        if (info.media_type != FileColumns.MEDIA_TYPE_VIDEO) return;
+        ContentValues values = info.toContentValues();
+        values.put(FileColumns.ARCHOS_SMB_SERVER, getLightIndexServerId(cr, extractSmbServer(uri)));
+        SingleVideoIndexer.insertIfMissing(cr, VideoStoreInternal.FILES_SCANNED, values);
     }
 
     /** class that contains scanned information for a file */
