@@ -29,6 +29,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.provider.BaseColumns;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Files.FileColumns;
@@ -46,7 +47,6 @@ import com.archos.medialib.MediaMetadata;
 import com.archos.mediaprovider.ArchosMediaFile;
 import com.archos.mediaprovider.ArchosMediaFile.MediaFileType;
 import com.archos.mediaprovider.BulkInserter;
-import com.archos.mediaprovider.CustomCursorFactory.CustomCursor;
 import com.archos.mediaprovider.ImportState;
 import com.archos.mediaprovider.ImportState.State;
 import com.archos.mediaprovider.MediaRetrieverServiceClient;
@@ -83,6 +83,7 @@ public class VideoStoreImportImpl {
     private static final String MediaColumnsDATA = MediaColumns.DATA;
 
     private static final int WINDOW_SIZE = 2500;
+    private static final long SLOW_MEDIASTORE_QUERY_MS = 1000;
     static final int DELETE_BATCH_SIZE = 50;
     // Rows hidden longer than this are purged from files_import instead of kept forever (see #1909)
     private static final long HIDDEN_FILES_RETENTION_SECONDS = 30L * 24 * 3600;
@@ -153,22 +154,18 @@ public class VideoStoreImportImpl {
                 // Keep the paged importer for an empty database: every MediaStore row is new and
                 // retaining the complete dataset for reconciliation would waste memory.
                 reconciliation = new LocalReconciliationResult();
-                copy = copyData(mCr, null);
+                copy = copyData(mCr);
             } else {
                 ReconciliationSnapshot snapshot = loadMountedStorageSnapshot(
                         mCr, getMountedStorageLocations(), mCancellation);
-                if (snapshot.complete) {
-                    reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
-                    copy = copySnapshotData(mCr, snapshot, null);
-                } else {
-                    log.warn("doFullImport: reconciliation snapshot incomplete; using paged importer");
-                    reconciliation = new LocalReconciliationResult();
-                    copy = copyData(mCr, null);
-                }
+                if (mCancellation.isCanceled()) return;
+                if (!snapshot.complete) throw new IncompleteImportException("Incomplete storage snapshot");
+                reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
+                copy = copySnapshotData(mCr, snapshot, null);
             }
-            // External storage is available, proceed with your operation
-            // delete everything that was not replaced, ! only if it is on primary local storage !
+            if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
+            if (mCancellation.isCanceled()) return;
             int del = reconciliation.removed;
             updateVolumeHiddenStates(existingFiles);
             int countEnd = getLocalCount(mCr);
@@ -179,8 +176,7 @@ public class VideoStoreImportImpl {
             doScan(mCr, mContext, mBlackList);
             // ...
         } else {
-            // External storage is not available, handle this situation
-            log.error("doFullImport: external storage (volume: 'external_primary') is not available");
+            throw new IncompleteImportException("Primary external storage is not available");
         }
         ImportState.VIDEO.setDeleting(false);
         ImportState.VIDEO.setNumberOfFilesRemainingToDelete(0);
@@ -200,26 +196,19 @@ public class VideoStoreImportImpl {
         if (Environment.MEDIA_MOUNTED.equals(state) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)) {
             initializeImportPaths();
             // Capture the old maximum before remapping; a remapped high id must not cause
-            // copyData to skip lower new MediaStore ids from the same import pass.
+            // copySnapshotData to skip lower new MediaStore ids from the same import pass.
             String maxLocal = getMaxId(mCr);
             ReconciliationSnapshot snapshot = loadMountedStorageSnapshot(
                     mCr, getMountedStorageLocations(), mCancellation);
-            LocalReconciliationResult reconciliation;
-            int copy;
-            // Copy only MediaStore ids newer than the maximum captured before reconciliation.
-            if (snapshot.complete) {
-                reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
-                copy = copySnapshotData(mCr, snapshot, maxLocal);
-            } else {
-                log.warn("doIncrementalImport: reconciliation snapshot incomplete; using paged importer");
-                reconciliation = new LocalReconciliationResult();
-                copy = copyData(mCr, maxLocal);
-            }
+            if (mCancellation.isCanceled()) return;
+            if (!snapshot.complete) throw new IncompleteImportException("Incomplete storage snapshot");
+            LocalReconciliationResult reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
+            int copy = copySnapshotData(mCr, snapshot, maxLocal);
+            if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
-            int del = 0;
+            if (mCancellation.isCanceled()) return;
+            int del = reconciliation.removed;
             updateVolumeHiddenStates(existingFiles);
-
-            del = reconciliation.removed;
             int countEnd = getLocalCount(mCr);
             log.info("part import +:" + copy + " ~:" + reconciliation.updated + " -:" + del
                     + " " + countStart + "=>" + countEnd);
@@ -227,8 +216,7 @@ public class VideoStoreImportImpl {
             // then trigger scan of new data
             doScan(mCr, mContext, mBlackList);
         } else {
-            // External storage is not available, handle this situation
-            log.error("doIncrementalImport: external storage (volume: 'external_primary') is not available");
+            throw new IncompleteImportException("Primary external storage is not available");
         }
 
         ImportState.VIDEO.setDeleting(false);
@@ -428,6 +416,7 @@ public class VideoStoreImportImpl {
                     snapshot);
         } catch (RuntimeException e) {
             snapshot.complete = false;
+            if (snapshot.cancellation.isCanceled()) return;
             log.error("loadStorageSnapshot: failed to read storage {}", location.path, e);
         }
     }
@@ -499,17 +488,16 @@ public class VideoStoreImportImpl {
                 String[] selectionArgs = {
                         storagePrefix + "%", String.valueOf(lastSeenId)
                 };
-                mediaStore = CustomCursor.wrap(queryIdentityPage(cr,
-                        MediaStore.Files.getContentUri("external"), projection, selection,
-                        selectionArgs));
+                mediaStore = queryMediaStore(cr, MediaStoreQuery.SNAPSHOT, projection,
+                        selection, selectionArgs, WINDOW_SIZE, 0, snapshot.cancellation);
                 if (mediaStore == null) {
                     snapshot.complete = false;
                     return;
                 }
                 // Keep the client-side cap because some MediaStore implementations ignore the
                 // requested limit even though the selection and ordering are honored.
-                while (rowsRead < WINDOW_SIZE && mediaStore.moveToNext()
-                        && !snapshot.cancellation.isCanceled()) {
+                while (rowsRead < WINDOW_SIZE && !snapshot.cancellation.isCanceled()
+                        && mediaStore.moveToNext()) {
                     rowsRead++;
                     MediaStoreIdentity identity = readMediaStoreIdentity(mediaStore, location);
                     pageLastId = identity.id;
@@ -517,6 +505,10 @@ public class VideoStoreImportImpl {
                     snapshot.mediaStoreById.put(identity.id, identity);
                     snapshot.mediaStoreIds.add(identity.id);
                     recordVisibleStorageId(location.storageId);
+                }
+                if (!snapshot.cancellation.isCanceled() && rowsRead < Math.min(mediaStore.getCount(), WINDOW_SIZE)) {
+                    snapshot.complete = false;
+                    return;
                 }
             } finally {
                 if (mediaStore != null) mediaStore.close();
@@ -540,18 +532,64 @@ public class VideoStoreImportImpl {
     private static Cursor queryIdentityPage(ContentResolver cr, Uri uri, String[] projection,
             String selection, String[] selectionArgs) {
         if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q) {
-            Bundle queryArgs = new Bundle();
-            queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
-            queryArgs.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
-            queryArgs.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                    new String[] { BaseColumns._ID });
-            queryArgs.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION,
-                    ContentResolver.QUERY_SORT_DIRECTION_ASCENDING);
-            queryArgs.putInt(ContentResolver.QUERY_ARG_LIMIT, WINDOW_SIZE);
-            return cr.query(uri, projection, queryArgs, null);
+            return cr.query(uri, projection, pageArgs(selection, selectionArgs, WINDOW_SIZE, null), null);
         }
         return cr.query(uri, projection, selection, selectionArgs,
                 BaseColumns._ID + " ASC LIMIT " + WINDOW_SIZE);
+    }
+
+    private static Bundle pageArgs(String selection, String[] selectionArgs, int limit, Integer offset) {
+        Bundle args = new Bundle();
+        args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+        args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+        args.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{BaseColumns._ID});
+        args.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_ASCENDING);
+        args.putInt(ContentResolver.QUERY_ARG_LIMIT, limit);
+        if (offset != null) args.putInt(ContentResolver.QUERY_ARG_OFFSET, offset);
+        return args;
+    }
+
+    static final class IncompleteImportException extends RuntimeException {
+        IncompleteImportException(String message) {
+            super(message);
+        }
+
+        IncompleteImportException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private enum MediaStoreQuery { COUNT, SNAPSHOT, COPY, VISIBLE_IDS }
+
+    // A worker can be waiting on Android's MediaProvider when the service stops.
+    // Quitting the looper alone cannot cancel a synchronous Binder query.
+    private static Cursor queryMediaStore(ContentResolver cr, MediaStoreQuery phase, String[] projection,
+            String selection, String[] selectionArgs, int limit, int offset, CancellationSignal cancellation) {
+        cancellation.throwIfCanceled();
+        Uri uri = MediaStore.Files.getContentUri("external");
+        long start = SystemClock.elapsedRealtime();
+        try {
+            if (phase != MediaStoreQuery.COUNT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bundle args = pageArgs(selection, selectionArgs, limit,
+                        phase == MediaStoreQuery.SNAPSHOT ? null : offset);
+                return cr.query(uri, projection, args, cancellation);
+            }
+            // Keep each legacy query's original syntax for vendor MediaProviders.
+            String order = BaseColumns._ID;
+            switch (phase) {
+                case SNAPSHOT: order += " ASC LIMIT " + limit; break;
+                case COPY: order += " ASC LIMIT " + offset + "," + limit; break;
+                case VISIBLE_IDS: order += " LIMIT " + limit + " OFFSET " + offset; break;
+                case COUNT: break;
+            }
+            return cr.query(uri, projection, selection, selectionArgs, order, cancellation);
+        } finally {
+            long elapsed = SystemClock.elapsedRealtime() - start;
+            if (elapsed >= SLOW_MEDIASTORE_QUERY_MS) {
+                log.warn("Slow MediaStore query phase={} elapsedMs={} cancelled={}",
+                        phase, elapsed, cancellation.isCanceled());
+            }
+        }
     }
 
     /**
@@ -1328,10 +1366,6 @@ public class VideoStoreImportImpl {
 
     private static final String NOT_NETWORKINDEXED_BP = "storage_id & 1 AND _data NOT NULL AND _data != '' AND _size != '0'";
     private static final String NOT_NETWORKINDEXED_AP = "_data NOT NULL AND _data != '' AND _size != '0'";
-    private static final String WHERE_MIN_ID_BP = NOT_NETWORKINDEXED_BP + " AND _id > ?";
-    private static final String WHERE_MIN_ID_AP = NOT_NETWORKINDEXED_AP + " AND _id > ?";
-    private static final String WHERE_ALL_BP = NOT_NETWORKINDEXED_BP;
-    private static final String WHERE_ALL_AP = NOT_NETWORKINDEXED_AP;
     //storage_id does not exist in Android P causing a crash
     //two versions: before Android P (BP) and after Android P (AP)
     private final static String[] FILES_PROJECTION_AP = new String[]{
@@ -1415,145 +1449,68 @@ public class VideoStoreImportImpl {
         return imported;
     }
 
-    private int copyData(ContentResolver cr, String minId) {
+    private int copyData(ContentResolver cr) {
         if (mCancellation.isCanceled()) return 0;
-        int imported = 0;
-        String where = null;
-        String[] whereArgs = null;
-        Cursor allFiles = null;
-        ContentValues cv = null;
+        resetVisibleStorageIds();
+        boolean modern = Build.VERSION.SDK_INT > Build.VERSION_CODES.O;
+        String where = (modern ? NOT_NETWORKINDEXED_AP : NOT_NETWORKINDEXED_BP) + BLACKLIST;
+        String[] projection = modern ? FILES_PROJECTION_AP : FILES_PROJECTION_BP;
+        int numberOfRows;
+        int ccount;
+        try (Cursor allFiles = queryMediaStore(cr, MediaStoreQuery.COUNT, projection,
+                where, null, 0, 0, mCancellation)) {
+            if (allFiles == null) throw new IllegalStateException("Missing MediaStore count");
+            numberOfRows = allFiles.getCount();
+            ccount = allFiles.getColumnCount();
+        } catch (RuntimeException e) {
+            throw new IncompleteImportException("Cannot count MediaStore rows", e);
+        }
+        if (numberOfRows == 0 || mCancellation.isCanceled()) return 0;
+
         ExtStorageManager extStorageManager = ExtStorageManager.getExtStorageManager();
-        String[] projection;
-        resetVisibleStorageIds(); // keep storage list in sync with this pass
-        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) {
-            where = WHERE_ALL_AP + BLACKLIST;
-            projection = FILES_PROJECTION_AP;
-            if (minId != null) {
-                where = WHERE_MIN_ID_AP + BLACKLIST;
-                whereArgs = new String[]{minId};
-            }
-        } else {
-            where = WHERE_ALL_BP + BLACKLIST;
-            projection = FILES_PROJECTION_BP;
-            if (minId != null)  {
-                where = WHERE_MIN_ID_BP + BLACKLIST;
-                whereArgs = new String[] { minId };
-            }
+        HashSet<Long> ids = new HashSet<>();
+        // Single query is fast; HashSet prevents OOM that ArrayList caused
+        Cursor c = cr.query(VideoStoreInternal.FILES_IMPORT, new String[] { "_id" }, null, null, null);
+        if (c != null) {
+            while (!mCancellation.isCanceled() && c.moveToNext())
+                ids.add(c.getLong(0));
+            c.close();
         }
-        try { // for some reasons external_primary is not readable on some devices hinting READ_EXTERNAL_STORAGE permission missing
-            allFiles = CustomCursor.wrap(cr.query(MediaStore.Files.getContentUri("external"),
-                    projection, where, whereArgs, BaseColumns._ID));
-        } catch (IllegalArgumentException e) {
-            log.error("copyData: exception while querying external_primary, missing READ_EXTERNAL_STORAGE?", e);
-            if (CRASH_ON_ERROR) throw new RuntimeException(e);
-        }
-        if (allFiles != null) {
-            int count = allFiles.getCount();
-            int ccount = allFiles.getColumnCount();
-            if (count > 0) {
-                HashSet<Long> ids = new HashSet<>();
-                // Single query is fast; HashSet prevents OOM that ArrayList caused
-                Cursor c = cr.query(VideoStoreInternal.FILES_IMPORT, new String[] { "_id" }, null, null, null);
-                if (c != null) {
-                    while (c.moveToNext() && !mCancellation.isCanceled())
-                        ids.add(c.getLong(0));
-                    c.close();
+        if (log.isDebugEnabled()) log.debug("copyData: loaded {} existing IDs", ids.size());
+        // transaction size limited, acts like buffered output stream and auto-flushes queue
+        BulkInserter inserter = new BulkInserter(VideoStoreInternal.FILES_IMPORT, cr, 2000);
+        if (log.isDebugEnabled()) log.debug("copyData: found items to import:{}", numberOfRows);
+        for (int index = 0; index < numberOfRows && !mCancellation.isCanceled(); index += WINDOW_SIZE) {
+            int window = Math.min(WINDOW_SIZE, numberOfRows - index);
+            try (Cursor page = queryMediaStore(cr, MediaStoreQuery.COPY, projection,
+                    where, null, window, index, mCancellation)) {
+                if (page == null) throw new IllegalStateException("Missing MediaStore page at " + index);
+                // The count and pages are separate queries. Retry if the dataset shrank mid-copy.
+                for (int row = 0; row < window && !mCancellation.isCanceled(); row++) {
+                    if (!page.moveToNext()) {
+                        throw new IllegalStateException("Short MediaStore page at " + index);
+                    }
+                    if (log.isTraceEnabled()) log.trace("copyData: processing cursor number={}/{}, {}",
+                            index + row + 1, numberOfRows, DatabaseUtils.dumpCurrentRowToString(page));
+                    ContentValues values = new ContentValues(ccount + (modern ? 1 : 0));
+                    DatabaseUtils.cursorRowToContentValues(page, values);
+                    if (modern) {
+                        String data = values.getAsString(MediaColumnsDATA);
+                        Integer storageId = data == null || data.startsWith(sdCardPath)
+                                ? Integer.valueOf(1) : extStorageManager.getStorageId3(data);
+                        values.put("storage_id", storageId);
+                        recordVisibleStorageId(storageId);
+                    } else if (values.containsKey("storage_id")) {
+                        recordVisibleStorageId(values.getAsInteger("storage_id"));
+                    }
+                    if (!ids.contains(values.getAsLong(BaseColumns._ID))) inserter.add(values);
                 }
-                if (log.isDebugEnabled()) log.debug("copyData: loaded {} existing IDs", ids.size());
-                // transaction size limited, acts like buffered output stream and auto-flushes queue
-                BulkInserter inserter = new BulkInserter(VideoStoreInternal.FILES_IMPORT, cr, 2000);
-                if (log.isDebugEnabled()) log.debug("copyData: found items to import:{}", count);
-                final int numberOfRows = allFiles.getCount();
-                int window = WINDOW_SIZE;
-                int index = 0;
-                int cursor_count = 0;
-                // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
-                // note that the db is NOT being modified during import --> use an index
-                allFiles.close();
-                do {
-                    if (index + window > numberOfRows)
-                        window = numberOfRows - index;
-
-                    if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) {
-                        where = WHERE_ALL_AP + BLACKLIST;
-                        if (minId != null) {
-                            where = WHERE_MIN_ID_AP + BLACKLIST;
-                            whereArgs = new String[]{minId};
-                        }
-                        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q) { // API>29 requires bundle to LIMIT but it exists since 26
-                            final Bundle BUNDLE_AP = new Bundle();
-                            BUNDLE_AP.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where);
-                            BUNDLE_AP.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs);
-                            BUNDLE_AP.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{BaseColumns._ID});
-                            BUNDLE_AP.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_ASCENDING);
-                            BUNDLE_AP.putInt(ContentResolver.QUERY_ARG_LIMIT, window);
-                            BUNDLE_AP.putInt(ContentResolver.QUERY_ARG_OFFSET, index);
-                            allFiles = CustomCursor.wrap(cr.query(MediaStore.Files.getContentUri("external"),
-                                    FILES_PROJECTION_AP, BUNDLE_AP, null));
-                        } else {
-                            allFiles = CustomCursor.wrap(cr.query(MediaStore.Files.getContentUri("external"),
-                                    FILES_PROJECTION_AP, where, whereArgs, BaseColumns._ID + " ASC LIMIT " + index + "," + window));
-                        }
-                    } else { // API below 26 LIMIT is allowed
-                        where = WHERE_ALL_BP + BLACKLIST;
-                        if (minId != null)  {
-                            where = WHERE_MIN_ID_BP + BLACKLIST;
-                            whereArgs = new String[] { minId };
-                        }
-                        allFiles = CustomCursor.wrap(cr.query(MediaStore.Files.getContentUri("external"),
-                                FILES_PROJECTION_BP, where, whereArgs, BaseColumns._ID + " ASC LIMIT " + index + "," + window));
-                    }
-                    if (log.isDebugEnabled()) log.debug("copyData: new batch fetching cursor from index={}, window={} -> index+window={} <= {}", index, window, (index + window), numberOfRows);
-
-                    String data;
-                    Integer storageId;
-
-                    int allFilesCount = allFiles.getCount();
-                    if (allFiles != null && allFilesCount >0) {
-                        if (log.isDebugEnabled()) log.debug("copyData: new batch cursor has size {}", allFilesCount);
-                        while (allFiles.moveToNext() && !mCancellation.isCanceled()) {
-                            cursor_count++;
-                            if (log.isTraceEnabled()) log.trace("copyData: processing cursor number={}/{}, {}", cursor_count, numberOfRows, DatabaseUtils.dumpCurrentRowToString(allFiles));
-                            try {
-                                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) { // API26(O)+
-                                    cv = new ContentValues(ccount + 1);
-                                    DatabaseUtils.cursorRowToContentValues(allFiles, cv);
-                                    data = allFiles.getString(Math.max(allFiles.getColumnIndex(MediaColumnsDATA), 0));
-                                    if (data != null) {
-                                        if (data.startsWith(sdCardPath))
-                                            storageId = 1;
-                                        else
-                                            storageId = extStorageManager.getStorageId3(data);
-                                    } else {
-                                        storageId = 1;
-                                    }
-                                    if (log.isTraceEnabled()) log.trace("copyData: _data={} -> storageId={}", data, storageId);
-                                    cv.put("storage_id", storageId);
-                                    recordVisibleStorageId(storageId);
-                                } else {
-                                    cv = new ContentValues(ccount);
-                                    DatabaseUtils.cursorRowToContentValues(allFiles, cv);
-                                    int storageIdx = allFiles.getColumnIndex("storage_id");
-                                    if (storageIdx >= 0) {
-                                        recordVisibleStorageId(allFiles.getInt(storageIdx));
-                                    }
-                                }
-                                if (!ids.contains(cv.getAsLong("_id")))
-                                    inserter.add(cv);
-                            } catch (IllegalStateException ignored) { } //we silently ignore empty lines - it means content has been deleted while scanning
-                        }
-                        imported += inserter.execute();
-                        if (log.isDebugEnabled()) log.debug("copyData: inserted in dB {}", imported);
-                    } else {
-                        if (log.isDebugEnabled()) log.debug("copyData: allFiles null now");
-                    }
-
-                    index += window;
-                    if (allFiles != null) allFiles.close();
-                } while (window < numberOfRows && window > 0 && !mCancellation.isCanceled());
-            } else allFiles.close();
+            } catch (RuntimeException e) {
+                throw new IncompleteImportException("Cannot copy MediaStore page at " + index, e);
+            }
+            if (!mCancellation.isCanceled()) inserter.execute();
         }
-        return imported;
+        return inserter.getInsertCount();
     }
 
     /** helper to find the max of local_id (= newest file) in our db */
@@ -2117,67 +2074,38 @@ public class VideoStoreImportImpl {
         StringBuilder sb = new StringBuilder();
         String prefix = "";
         int offset = 0;
-        Cursor c = null;
         resetVisibleStorageIds(); // new fetch, flush previous storage ids
         boolean projectionHasStorageId = remoteProjectionHasStorageId();
         String[] projection = projectionHasStorageId ? REMOTE_LIST_PROJECTION_BP : REMOTE_LIST_PROJECTION_AP;
-        try {
-            while (!mCancellation.isCanceled()) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // API>=30 requires bundle to LIMIT
-                        Bundle queryArgs = new Bundle();
-                        queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, null);
-                        queryArgs.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, null);
-                        queryArgs.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{BaseColumns._ID});
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_ASCENDING);
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_LIMIT, WINDOW_SIZE);
-                        queryArgs.putInt(ContentResolver.QUERY_ARG_OFFSET, offset);
-                        c = cr.query(MediaStore.Files.getContentUri("external"), projection, queryArgs, null);
-                    } else {
-                        c = cr.query(MediaStore.Files.getContentUri("external"),
-                                projection, null, null,
-                                BaseColumns._ID + " LIMIT " + WINDOW_SIZE + " OFFSET " + offset);
-                    }
-
-                    int count = 0;
-
-                    if (c != null) {
-                        int storageIdx = projectionHasStorageId ? c.getColumnIndex("storage_id") : -1;
-                        while (c.moveToNext() && count < WINDOW_SIZE && !mCancellation.isCanceled()) {
-                            count++;
-                            sb.append(prefix).append(c.getString(0));
-                            prefix = ",";
-                            if (storageIdx >= 0) {
-                                recordVisibleStorageId(c.getInt(storageIdx));
-                            }
-                        }
-                        if (log.isDebugEnabled()) log.debug("getRemoteIdList: count={} WINDOW_SIZE={} offset={}", count, WINDOW_SIZE, offset);
-                        if (count < WINDOW_SIZE) {
-                            c.close();
-                            break;
-                        }
-                        offset += WINDOW_SIZE;
-                        c.close();
-                    } else {
-                        break;
-                    }
-                } catch (Exception e) {
-                    log.error("getRemoteIdList: exception while moving to next cursor row!", e);
-                    if (e instanceof IllegalArgumentException && projectionHasStorageId) {
-                        log.warn("getRemoteIdList: storage_id column unavailable, falling back to legacy projection");
-                        disableRemoteStorageIdTracking();
-                        projectionHasStorageId = false;
-                        projection = REMOTE_LIST_PROJECTION_AP;
-                        continue;
-                    }
-                    if (CRASH_ON_ERROR) throw new RuntimeException(e);
-                    break;
-                } finally {
-                    if (c != null) c.close();
+        while (!mCancellation.isCanceled()) {
+            try (Cursor c = queryMediaStore(cr, MediaStoreQuery.VISIBLE_IDS, projection, null, null,
+                    WINDOW_SIZE, offset, mCancellation)) {
+                if (c == null) throw new IllegalStateException("Missing MediaStore IDs at " + offset);
+                int count = 0;
+                int storageIdx = projectionHasStorageId ? c.getColumnIndex("storage_id") : -1;
+                while (!mCancellation.isCanceled() && count < WINDOW_SIZE && c.moveToNext()) {
+                    count++;
+                    sb.append(prefix).append(c.getString(0));
+                    prefix = ",";
+                    if (storageIdx >= 0) recordVisibleStorageId(c.getInt(storageIdx));
                 }
+                if (!mCancellation.isCanceled() && count < Math.min(c.getCount(), WINDOW_SIZE)) {
+                    throw new IllegalStateException("Short MediaStore ID page at " + offset);
+                }
+                if (log.isDebugEnabled()) log.debug("getRemoteIdList: count={} WINDOW_SIZE={} offset={}", count, WINDOW_SIZE, offset);
+                if (count < WINDOW_SIZE) break;
+                offset += WINDOW_SIZE;
+            } catch (RuntimeException e) {
+                if (mCancellation.isCanceled()) break;
+                if (e instanceof IllegalArgumentException && projectionHasStorageId && offset == 0 && sb.length() == 0) {
+                    log.warn("getRemoteIdList: storage_id column unavailable, falling back to legacy projection");
+                    disableRemoteStorageIdTracking();
+                    projectionHasStorageId = false;
+                    projection = REMOTE_LIST_PROJECTION_AP;
+                    continue;
+                }
+                throw new IncompleteImportException("Cannot load MediaStore IDs at " + offset, e);
             }
-        } finally {
-            if (c != null) c.close();
         }
         String result = sb.toString();
         if (log.isTraceEnabled()) log.trace("getRemoteIdList: ids of files visible {}", result);

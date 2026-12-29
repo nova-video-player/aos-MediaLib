@@ -38,6 +38,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
+import android.os.OperationCanceledException;
 import android.os.Process;
 import android.provider.BaseColumns;
 import android.provider.MediaStore;
@@ -91,6 +92,8 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     protected Handler mHandler;
     private HandlerThread mHandlerThread;
     private volatile boolean mCleanupCalled = false;
+    // Includes the delay before dispatch. A stopped service loses its Handler queue.
+    private boolean mFullImportPending; // guarded by this
     private VideoStoreImportImpl mImporter;
     private ContentObserver mContentObserver;
     private boolean mNeedToInitScraper = false;
@@ -251,11 +254,11 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             // A dirty database and Android 9 or earlier always require a full import.
             boolean initial = !sActive;
             boolean full = initial || ImportState.VIDEO.isDirty() || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P;
-            int what = full ? MESSAGE_IMPORT_FULL : MESSAGE_IMPORT_INCR;
             sActive = true;
             ImportState.VIDEO.setState(initial ? State.INITIAL_IMPORT : State.REGULAR_IMPORT);
             mNeedToInitScraper = true;
-            scheduleImport(mHandler, what, DONT_KILL_SELF, 0);
+            if (full) scheduleFullImport(DONT_KILL_SELF, 0);
+            else scheduleImport(mHandler, MESSAGE_IMPORT_INCR, DONT_KILL_SELF, 0);
         } else {
             // forward startId to handler thread
             // /!\ if an action is added CHECK in startIfHandles if action is listed /!\
@@ -266,8 +269,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_MEDIA_SCANNER_FINISHED" + intent.getData());
                 // happens rarely, on boot and when inserting / ejecting sd cards
                 removeAllMessages(mHandler);
-                Message m = mHandler.obtainMessage(MESSAGE_IMPORT_FULL, startId, flags);
-                mHandler.sendMessageDelayed(m, 1000);
+                scheduleFullImport(startId, flags);
                 mNeedToInitScraper = true;
                 if (log.isTraceEnabled()) log.trace("onStartCommand: ImportState.VIDEO.setAndroidScanning(false)");
                 ImportState.VIDEO.setAndroidScanning(false);
@@ -396,13 +398,13 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 }
                 break;
             case MESSAGE_IMPORT_INCR:
-                // Incremental import: runs while user may be active (bookmarks, watched state).
-                // Do not throttle notifications so user-visible updates remain responsive.
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_INCR");
-                doImport(false);
-                if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
-                break;
             case MESSAGE_IMPORT_FULL:
+                // A previously queued incremental request can outlive a failed full scan.
+                if (msg.what == MESSAGE_IMPORT_INCR && !ImportState.VIDEO.isDirty()) {
+                    doImport(false);
+                    if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
+                    break;
+                }
                 // Full import: long-running bulk write (startup or new storage). Throttle
                 // notifications to avoid flooding UI CursorLoaders with SQLite interrupted errors.
                 if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_FULL");
@@ -458,15 +460,24 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             return;
         } else
             if (log.isDebugEnabled()) log.debug("doImport: read permission : continue import");
-        if (mCleanupCalled || !isForeground) {
-            if (log.isDebugEnabled()) log.debug("doImport: import request ignored due to device shutdown.");
-            return;
+        synchronized (this) {
+            if (mCleanupCalled || !isForeground) return;
+            if (fullMode) mFullImportPending = true;
         }
         long start = System.currentTimeMillis();
-        if (fullMode)
-            mImporter.doFullImport();
-        else
-            mImporter.doIncrementalImport();
+        try {
+            if (fullMode)
+                mImporter.doFullImport();
+            else
+                mImporter.doIncrementalImport();
+        } catch (VideoStoreImportImpl.IncompleteImportException | OperationCanceledException e) {
+            synchronized (this) {
+                if (mCleanupCalled) return;
+                ImportState.VIDEO.setDirty(true);
+            }
+            log.warn("Incomplete video import, full scan required on next start", e);
+            return;
+        }
         long end = System.currentTimeMillis();
         if (log.isDebugEnabled()) log.debug("doImport took:{}ms full:{}", (end - start), fullMode);
         // A stopped worker must not clear a pending remount or start automatic scraping.
@@ -474,9 +485,13 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         // perform no longer possible delete_file and vob_insert db callbacks after incr or full import
         // this will also flush delete_files and vob_insert buffer tables
         processDeleteFileAndVobCallback();
-        if (mCleanupCalled) return;
-        ImportState.VIDEO.setDirty(false);
-        if (log.isDebugEnabled()) log.debug("doImport: not dirty anymore");
+        synchronized (this) {
+            if (mCleanupCalled) return;
+            if (fullMode && !mHandler.hasMessages(MESSAGE_IMPORT_FULL)) {
+                mFullImportPending = false;
+                ImportState.VIDEO.setDirty(false);
+            }
+        }
         boolean autoScrapeEnabled = com.archos.mediascraper.AutoScrapeService.isEnable(this);
         if (autoScrapeEnabled) LoaderUtils.setPostScanScrapePending(true);
         // notify all that we have new stuff
@@ -703,7 +718,13 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         // A remounted disk can contain older MediaStore IDs than the incremental
         // watermark. Keep the full refresh and queue it once for a burst of mounts.
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) ImportState.VIDEO.setDirty(true);
-        scheduleImport(mHandler, MESSAGE_IMPORT_FULL, DONT_KILL_SELF, storageId);
+        scheduleFullImport(DONT_KILL_SELF, storageId);
+    }
+
+    private synchronized void scheduleFullImport(int startId, int arg) {
+        if (mCleanupCalled) return;
+        mFullImportPending = true;
+        scheduleImport(mHandler, MESSAGE_IMPORT_FULL, startId, arg);
     }
 
     // Foreground commands arrive on the main thread, mount and MediaStore changes on the worker.
@@ -790,7 +811,11 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
     private void cleanup() {
         if (log.isDebugEnabled()) log.debug("cleanup");
-        mCleanupCalled = true;
+        synchronized (this) {
+            if (mCleanupCalled) return;
+            mCleanupCalled = true;
+            if (mFullImportPending) ImportState.VIDEO.setDirty(true);
+        }
         if (mImporter != null) mImporter.interruptImport();
 
         // Remove lifecycle observer to prevent callbacks to destroyed service
@@ -803,6 +828,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
         // Stop the handler thread
         if (mHandlerThread != null) {
+            if (log.isDebugEnabled()) log.debug("Stopping ImportWorker tid={}", mHandlerThread.getThreadId());
             mHandlerThread.quit();
             mHandlerThread = null;
         }
