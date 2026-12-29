@@ -185,7 +185,7 @@ public class VideoStoreImportImpl {
         if (log.isDebugEnabled()) log.debug("doFullImport: ImportState.VIDEO.setState(State.IDLE)");
     }
 
-    public void doIncrementalImport() {
+    void doIncrementalImport(Runnable beforeReconciliation) {
         if (mCancellation.isCanceled()) return;
         int countStart = getLocalCount(mCr);
         if (mCancellation.isCanceled()) return;
@@ -202,6 +202,7 @@ public class VideoStoreImportImpl {
                     mCr, getMountedStorageLocations(), mCancellation);
             if (mCancellation.isCanceled()) return;
             if (!snapshot.complete) throw new IncompleteImportException("Incomplete storage snapshot");
+            beforeReconciliation.run();
             LocalReconciliationResult reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
             int copy = copySnapshotData(mCr, snapshot, maxLocal);
             if (mCancellation.isCanceled()) return;

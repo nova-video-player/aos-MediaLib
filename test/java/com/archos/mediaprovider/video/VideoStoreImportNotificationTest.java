@@ -40,13 +40,16 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.OperationApplicationException;
 import android.content.ServiceConnection;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Message;
 import android.provider.MediaStore;
 
@@ -71,6 +74,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -259,6 +263,118 @@ public class VideoStoreImportNotificationTest {
         } finally {
             ArchosUtils.setGlobalContext(null);
         }
+    }
+
+    private void startImportOnTestLooper() {
+        prepareImport();
+        service.mHandler = new Handler(Looper.getMainLooper(), service);
+        service.handleMessage(Message.obtain(service.mHandler, VideoStoreImportService.MESSAGE_IMPORT_FULL));
+    }
+
+    private void advanceSeconds(int seconds) {
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds));
+    }
+
+    private void verifyCountAttempts(int attempts) {
+        verify(resolver, times(attempts)).query(eq(MediaStore.Files.getContentUri("external")),
+                any(), any(), any(), eq("_id"), any(CancellationSignal.class));
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void transientFailureRecoversInSameSessionAndResetsBackoff() {
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(), any(),
+                any(), eq("_id"), any(CancellationSignal.class))).thenReturn(null, mediaRows(0), null);
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(),
+                any(Bundle.class), any(CancellationSignal.class))).thenReturn(mediaRows(0));
+        ArchosUtils.setGlobalContext(service.getApplication());
+        try {
+            startImportOnTestLooper();
+            assertTrue(ImportState.VIDEO.isDirty());
+            advanceSeconds(4);
+            verifyCountAttempts(1);
+            advanceSeconds(1);
+            verifyCountAttempts(2);
+            assertFalse(ImportState.VIDEO.isDirty());
+            service.handleMessage(Message.obtain(service.mHandler, VideoStoreImportService.MESSAGE_IMPORT_FULL));
+            advanceSeconds(5);
+            verifyCountAttempts(4);
+        } finally {
+            ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void repeatedFailuresBackOffThenWaitForMediaStoreChange() {
+        startImportOnTestLooper();
+        ContentObserver observer = ReflectionHelpers.getField(service, "mContentObserver");
+        int attempts = 1;
+        for (int delay : new int[]{5, 15, 60}) {
+            observer.onChange(false);
+            advanceSeconds(delay - 1);
+            verifyCountAttempts(attempts);
+            advanceSeconds(1);
+            verifyCountAttempts(++attempts);
+        }
+        advanceSeconds(300);
+        verifyCountAttempts(4);
+        assertTrue(ImportState.VIDEO.isDirty());
+        observer.onChange(false);
+        observer.onChange(false);
+        advanceSeconds(59);
+        verifyCountAttempts(4);
+        advanceSeconds(1);
+        verifyCountAttempts(5);
+        advanceSeconds(300);
+        verifyCountAttempts(5);
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void stopWithRetryPendingLeavesRecoveryToNextService() {
+        startImportOnTestLooper();
+        ContentObserver observer = ReflectionHelpers.getField(service, "mContentObserver");
+        service.onStop(null);
+        observer.onChange(false);
+        assertFalse(service.mHandler.hasMessages(VideoStoreImportService.MESSAGE_IMPORT_FULL));
+        assertFalse(service.mHandler.hasMessages(VideoStoreImportService.MESSAGE_IMPORT_INCR));
+        assertTrue(ImportState.VIDEO.isDirty());
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void stopDuringIncrementalSnapshotKeepsCleanWatermark() {
+        prepareImport();
+        when(resolver.query(eq(VideoStoreInternal.FILES_IMPORT), any(), any(Bundle.class), isNull()))
+                .thenAnswer(call -> mediaRows(0));
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(),
+                any(Bundle.class), any(CancellationSignal.class))).thenAnswer(call -> {
+            service.onStop(null);
+            return null;
+        });
+        service.handleMessage(Message.obtain(service.mHandler, VideoStoreImportService.MESSAGE_IMPORT_INCR));
+        verify(retriever).unbindAndDestroy();
+        assertFalse(ImportState.VIDEO.isDirty());
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void stopDuringIncrementalCopyRequiresFullImport() {
+        prepareImport();
+        MatrixCursor page = new MatrixCursor(new String[]{"_id", "_data"});
+        page.addRow(new Object[]{500L, Environment.getExternalStorageDirectory() + "/Movies/High.mkv"});
+        when(resolver.query(eq(VideoStoreInternal.FILES_IMPORT), any(), any(Bundle.class), isNull()))
+                .thenAnswer(call -> mediaRows(0));
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(),
+                any(Bundle.class), any(CancellationSignal.class))).thenReturn(page);
+        when(resolver.bulkInsert(eq(VideoStoreInternal.FILES_IMPORT), any())).thenAnswer(call -> {
+            service.onStop(null);
+            return 1;
+        });
+        service.handleMessage(Message.obtain(service.mHandler, VideoStoreImportService.MESSAGE_IMPORT_INCR));
+        verify(resolver).bulkInsert(eq(VideoStoreInternal.FILES_IMPORT), any());
+        assertTrue(ImportState.VIDEO.isDirty());
     }
 
     @Test
