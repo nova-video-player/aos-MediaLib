@@ -51,6 +51,7 @@ import com.archos.mediaprovider.DeleteFileCallback;
 import com.archos.environment.ArchosUtils;
 import com.archos.environment.NetworkState;
 import com.archos.mediaprovider.video.LoaderUtils;
+import com.archos.mediaprovider.video.PlaybackScanGate;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediaprovider.video.VideoProvider;
 import com.archos.mediaprovider.video.WrapperChannelManager;
@@ -786,6 +787,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                     boolean savedMetadata = false;
                     try {
                         if (log.isDebugEnabled()) log.debug("startScraping: thread starting");
+                        if (!PlaybackScanGate.awaitIdle()) return;
                         nb.setContentTitle(getString(R.string.scraping_in_progress));
 
                         //Global Scrape in Progress, so the browser can skip thumbs in scrape and not waste space in storage
@@ -873,11 +875,17 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             boolean hasMoreRows = true;
                             while (hasMoreRows && isEnable(AutoScrapeService.this) && (isForeground || isForceAfterNetworkScan) && !Thread.currentThread().isInterrupted()) {
                                 if (cursor != null) cursor.close();
+                                if (!PlaybackScanGate.awaitIdle()) return;
                                 cursor = getFileListCursorAfterId(cursorStatusParam, lastSeenId, WINDOW_SIZE);
                                 hasMoreRows = false;
 
                             while (isEnable(AutoScrapeService.this) && (isForeground || isForceAfterNetworkScan) && !Thread.currentThread().isInterrupted()) {
                                 try {
+                                    // Reopen after lastSeenId instead of pinning a cursor during a movie.
+                                    if (PlaybackScanGate.isPaused()) {
+                                        hasMoreRows = true;
+                                        break;
+                                    }
                                     if (!cursor.moveToNext()) break;
                                 } catch (SQLiteBlobTooBigException e) {
                                     // Break out of this batch and skip the problematic row.

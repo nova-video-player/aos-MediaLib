@@ -36,11 +36,13 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiManager.WifiLock;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
+import android.os.OperationCanceledException;
 import android.os.Process;
 
 import androidx.core.app.NotificationCompat;
@@ -137,6 +139,10 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     private static volatile int sFilesFoundCount = 0;
     private static volatile int sRemainingDeletes = 0;
     private static volatile boolean sIsDeleting = false;
+    private final CancellationSignal mScanCancellation = new CancellationSignal();
+    // Only the handler touches these. Parallel roots may resume and finish out of order.
+    private int mActiveJobs;
+    private int mLastJobStartId;
     private Thread mScanThread;
     private Thread mRemoveFilesThread;
 
@@ -371,21 +377,11 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         String key;
         switch (msg.what) {
             case MESSAGE_KILL:
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_KILL");
-                if (msg.arg1 != -1) {
-                    // Check if there are more pending scans
-                    int remainingScans = com.archos.mediascraper.AutoScrapeService.getNetworkScanCount();
-                    if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_KILL, remainingScans={}, isForeground={}", remainingScans, isForeground);
-
-                    if (remainingScans == 0) {
-                        sIsScannerAlive = false;
-                        notifyListeners();
-                    }
-                            
+                if (--mActiveJobs == 0) {
                     nm.cancel(NOTIFICATION_ID);
                     sIsScannerAlive = false;
                     notifyListeners();
-                    stopSelf(msg.arg1);
+                    if (mLastJobStartId != -1) stopSelf(mLastJobStartId);
                 }
                 break;
             case MESSAGE_DO_SCAN:
@@ -397,14 +393,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                         com.archos.mediascraper.AutoScrapeService.STANDALONE_SCAN_BATCH_ID);
                 if (isForeground || pendingScans > 0) {
                     if (log.isDebugEnabled()) log.debug("handleMessage: processing scan (isForeground={}, pendingScans={})", isForeground, pendingScans);
-                    mScanThread = new Thread(() -> {
-                        doScan(uri, scanBatchId);
-                        // *** Send MESSAGE_KILL after doScan() completes ***
-                        if (isHandlerThreadAlive()) {
-                            mHandler.post(() -> mHandler.obtainMessage(MESSAGE_KILL, msg.arg1, msg.arg2).sendToTarget());
-                        }
-                    });
-                    mScanThread.start();
+                    mScanThread = startJob(msg.arg1, () -> doScan(uri, scanBatchId));
                 } else {
                     if (log.isDebugEnabled()) log.debug("handleMessage: skipping scan, app in background and no pending scans");
                 }
@@ -417,14 +406,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 key = unscanRequestKey(uri, indexedRootRemoved);
                 if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_DO_UNSCAN {}", uri);
                 if (isForeground) {
-                    mRemoveFilesThread = new Thread(() -> {
-                        doRemoveFiles(uri, indexedRootRemoved);
-                        // *** Send MESSAGE_KILL after doRemoveFiles() completes ***
-                        if (isHandlerThreadAlive()) {
-                            mHandler.post(() -> mHandler.obtainMessage(MESSAGE_KILL, msg.arg1, msg.arg2).sendToTarget());
-                        }
-                    });
-                    mRemoveFilesThread.start();
+                    mRemoveFilesThread = startJob(msg.arg1, () -> doRemoveFiles(uri, indexedRootRemoved));
                 }
                 mUnScanRequests.remove(key);
                 break;
@@ -687,6 +669,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     private String mCurrentRootUri = null;
 
     ScanResult performScan(Uri what) {
+        if (!PlaybackScanGate.awaitIdle(mScanCancellation)) return new ScanResult(false, false);
         mFoundFiles = 0;
         sFilesFoundCount = 0;
         sRemainingDeletes = 0;
@@ -705,14 +688,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
             if (log.isDebugEnabled()) log.debug("doScan path resolved to:{}", f.getUri().toString());
             ContentResolver cr = getContentResolver();
 
-            WifiLock lock = wifiLock;
-            boolean lockAcquired = false;
-            if (lock != null) {
-                lock.acquire();
-                lockAcquired = true;
-            }
-
-            try {
+            try (ScanWifiLock scan = new ScanWifiLock(wifiLock, mScanCancellation)) {
                 // send out a sticky broadcast telling the world that we started scanning
                 Intent scannerIntent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_STARTED, what);
                 scannerIntent.setPackage(ArchosUtils.getGlobalContext().getPackageName());
@@ -758,6 +734,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 // Path lookups select one owner, but cleanup must see every duplicate (#2105).
                 // UPnP keeps its existing one-entry-per-object semantics across folders.
                 List<PrescanItem> pathItems = new ArrayList<>();
+                scan.checkpoint();
                 try (Cursor prescan = cr.query(VideoStoreInternal.FILES_SCANNED, PrescanItem.PROJECTION,
                         IN_FOLDER_SELECT, selectionArgs, null)) {
                     if (prescan == null) throw new SQLiteException("Network prescan returned no cursor");
@@ -788,6 +765,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                     }
                 }
               
+                scan.checkpoint();
                 boolean nfoScanEnabled = NfoParser.isNetworkNfoParseEnabled(this);
                 BulkOperationHandler bulkHandler = new BulkOperationHandler(nfoScanEnabled, this);
 
@@ -801,7 +779,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 FileVisitListener fileVisitListener = new FileVisitListener(
                         mBlacklist, prescanItemsMap, decodedPrescanItemsMap,
                         upnpUri == null ? pathItems : prescanItemsMap.values(),
-                        nfoScanEnabled, bulkHandler, serverId, this);
+                        nfoScanEnabled, bulkHandler, serverId, this, scan);
 
                 FileVisitor.visit(f, RECURSION_LIMIT, fileVisitListener);
                 boolean traversalHadError = fileVisitListener.hadListingError();
@@ -819,6 +797,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 int deleteCount = bulkHandler.getDeletesHandled();
                 if (log.isDebugEnabled()) log.debug("added:{} modified:{} deleted:{}", insertCount, updateCount, deleteCount);
 
+                scan.checkpoint();
                 int newSubs = handleSubtitles(cr);
                 if (log.isDebugEnabled()) log.debug("added subtitles:{}", newSubs);
                 // send a "done" notification
@@ -864,10 +843,13 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 intent.setPackage(ArchosUtils.getGlobalContext().getPackageName());
                 sendBroadcast(intent);
                 nm.cancel(NOTIFICATION_ID);
-            } finally {
-                if (lockAcquired && lock != null && lock.isHeld()) {
-                    lock.release();
-                }
+            } catch (OperationCanceledException stopped) {
+                if (!mScanCancellation.isCanceled() && !Thread.currentThread().isInterrupted()) throw stopped;
+                // Unwind traversal without onStop(), which deletes unvisited files.
+                Intent finished = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FINISHED, what);
+                finished.setPackage(getPackageName());
+                sendBroadcast(finished);
+                return new ScanResult(false, false);
             }
         } else {
             log.warn("doScan: skipping unavailable scan target {}", what);
@@ -966,6 +948,42 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
     // ---------------------------------------------------------------------- //
     // -- Recursive file scanner magic                                     -- //
     // ---------------------------------------------------------------------- //
+    // Each traversal owns one reference to the shared, reference-counted Wi-Fi lock.
+    private static final class ScanWifiLock implements AutoCloseable {
+        private final WifiLock lock;
+        private final CancellationSignal cancellation;
+        private boolean held;
+
+        ScanWifiLock(WifiLock lock, CancellationSignal cancellation) {
+            this.lock = lock;
+            this.cancellation = cancellation;
+            acquire();
+        }
+
+        private void acquire() {
+            if (lock != null) {
+                lock.acquire();
+                held = true;
+            }
+        }
+
+        void checkpoint() {
+            cancellation.throwIfCanceled();
+            if (!PlaybackScanGate.isPaused()) return;
+            close();
+            PlaybackScanGate.checkpoint(cancellation);
+            acquire();
+        }
+
+        @Override
+        public void close() {
+            if (held) {
+                lock.release();
+                held = false;
+            }
+        }
+    }
+
     private static class FileVisitListener implements FileVisitor.Listener {
         /**
          * A stale network share can contain many removed files.  Keep each delete
@@ -984,6 +1002,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         private final long mServerId;
         private final HashSet<String> mAlreadyAddedUpnpFiles; //for files analysed DURING scan process
         private final NetworkScannerServiceVideo mService;
+        private final ScanWifiLock mScan;
         private int mStorageId;
 
         private final Blacklist mBlacklist;
@@ -991,7 +1010,9 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         public FileVisitListener(Blacklist blacklist, HashMap<String, PrescanItem> prescanItemsMap,
                 HashMap<String, PrescanItem> decodedPrescanItemsMap,
                 Collection<PrescanItem> deletionCandidates,
-                boolean nfoScanEnabled, BulkOperationHandler bulkHandler, long serverId, NetworkScannerServiceVideo service) {
+                boolean nfoScanEnabled, BulkOperationHandler bulkHandler, long serverId,
+                NetworkScannerServiceVideo service, ScanWifiLock scan) {
+            mScan = scan;
             if (log.isDebugEnabled()) log.debug("FileVisitListener: serverId={}", serverId);
             mBlacklist = blacklist;
             mPrescanItemsMap = prescanItemsMap;
@@ -1040,6 +1061,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
         @Override
         public boolean onDirectory(MetaFile2 directory) {
+            mScan.checkpoint();
             // hidden directories are not scanned
             if (ArchosMediaFile.isHiddenFile(directory)) {
                 if (log.isDebugEnabled()) log.debug("skipping {}, .hidden!", (directory != null ? directory.getName() : "null"));
@@ -1066,6 +1088,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
         @Override
         public void onFile(MetaFile2 file) {
+            mScan.checkpoint();
             mFoundFiles ++;
             int fileType = getFileType(file);
             if (!isValidType(fileType)) return;
@@ -1131,6 +1154,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
 
         @Override
         public void onStop(MetaFile2 root) {
+            mScan.checkpoint();
             if (log.isDebugEnabled()) log.debug("onStop");
             List<Pair<FileScanInfo, Long>> pathChanges = new ArrayList<>();
             mPendingAliases.forEach((owner, aliases) -> {
@@ -1170,6 +1194,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                         if (item.needsDelete) {
                             deletes.add(item._id);
                             if (deletes.getCount() == DELETE_BATCH_SIZE) {
+                                mScan.checkpoint();
                                 remaining -= mBulkHandler.executeDelete(deletes);
                                 sRemainingDeletes = remaining;
                                 if (mService != null) {
@@ -1180,6 +1205,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                         }
                     }
                     if (deletes.getCount() > 0) {
+                        mScan.checkpoint();
                         remaining -= mBulkHandler.executeDelete(deletes);
                         sRemainingDeletes = remaining;
                         if (mService != null) {
@@ -1197,6 +1223,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
                 mBulkHandler.addUpdate(change.first, change.second);
             }
             // force execution of all pending operations
+            mScan.checkpoint();
             mBulkHandler.executePending();
         }
 
@@ -1758,13 +1785,24 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         return result;
     }
 
-    private boolean isHandlerThreadAlive() {
-        return mHandlerThread != null && mHandlerThread.isAlive();
+    private Thread startJob(int startId, Runnable work) {
+        mActiveJobs++;
+        mLastJobStartId = startId;
+        Thread worker = new Thread(() -> {
+            try {
+                work.run();
+            } finally {
+                if (!mScanCancellation.isCanceled()) mHandler.sendEmptyMessage(MESSAGE_KILL);
+            }
+        });
+        worker.start();
+        return worker;
     }
 
     public void cleanup() {
         if (log.isDebugEnabled()) log.debug("cleanup");
         isForeground = false;
+        PlaybackScanGate.cancel(mScanCancellation);
         // Stop the handler thread safely
         if (mHandlerThread != null) {
             mHandlerThread.quitSafely(); // Safely quit the handler thread

@@ -17,9 +17,14 @@ package com.archos.mediaprovider.video;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.ContentResolver;
@@ -27,6 +32,8 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Looper;
 
 import com.archos.environment.ArchosUtils;
 import com.archos.filecorelibrary.MetaFile2;
@@ -43,12 +50,17 @@ import org.mockito.MockedStatic;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -145,6 +157,81 @@ public class NetworkScannerServiceVideoTest {
         } finally {
             controller.destroy();
             ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    @Test
+    public void playbackPausesNetworkTraversalWithoutFinishingBatchOrDeletingUnvisitedRows() throws Exception {
+        verifyPausedTraversal(false);
+    }
+
+    @Test
+    public void shutdownDuringPlaybackAbortsTraversalWithoutReconcilingPartialListing() throws Exception {
+        verifyPausedTraversal(true);
+    }
+
+    private void verifyPausedTraversal(boolean shutdown) throws Exception {
+        PlaybackScanGate gate = new PlaybackScanGate();
+        Uri uri = Uri.parse("smb://router/share/");
+        MetaFile2 root = mockDirectory(uri);
+        MetaFile2 child = mockDirectory(Uri.withAppendedPath(uri, "Movies"));
+        when(root.getRawListerInstance().getFileList()).thenAnswer(call -> {
+            gate.playbackStarted();
+            return Collections.singletonList(child);
+        });
+        when(child.getRawListerInstance().getFileList()).thenReturn(Collections.emptyList());
+        ArchosUtils.setGlobalContext(RuntimeEnvironment.getApplication());
+        Robolectric.setupContentProvider(VideoProvider.class, VideoStore.AUTHORITY);
+        ServiceController<NetworkScannerServiceVideo> controller =
+                Robolectric.buildService(NetworkScannerServiceVideo.class).create();
+        NetworkScannerServiceVideo service = controller.get();
+        ContentResolver resolver = service.getContentResolver();
+        ContentValues row = new ContentValues();
+        row.put("_data", "smb://router/share/Movies/stale.mkv");
+        resolver.insert(VideoStoreInternal.FILES_SCANNED, row);
+        CountDownLatch paused = new CountDownLatch(1);
+        WifiManager.WifiLock lock = mock(WifiManager.WifiLock.class);
+        service.wifiLock = lock;
+        doAnswer(call -> { paused.countDown(); return null; }).when(lock).release();
+        long batch = AutoScrapeService.startNetworkScanBatch(1);
+        FutureTask<Void> scan = new FutureTask<>(() -> {
+            try (MockedStatic<MetaFileFactoryWithUpnp> factory = mockStatic(MetaFileFactoryWithUpnp.class)) {
+                factory.when(() -> MetaFileFactoryWithUpnp.getMetaFileForUrl(uri)).thenReturn(root);
+                service.doScan(uri, batch);
+            }
+            return null;
+        });
+        new Thread(scan).start();
+        try {
+            assertTrue(paused.await(10, TimeUnit.SECONDS));
+            assertEquals(1, AutoScrapeService.getNetworkScanCount());
+            verify(child.getRawListerInstance(), never()).getFileList();
+            assertEquals(1, indexedRows(resolver));
+            if (shutdown) {
+                controller.destroy();
+            } else {
+                gate.playbackStopped();
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+            }
+            scan.get(10, TimeUnit.SECONDS);
+            assertEquals(0, AutoScrapeService.getNetworkScanCount());
+            verify(root.getRawListerInstance()).getFileList();
+            verify(child.getRawListerInstance(), times(shutdown ? 0 : 1)).getFileList();
+            verify(lock, times(shutdown ? 1 : 2)).acquire();
+            verify(lock, times(shutdown ? 1 : 2)).release();
+            assertEquals(shutdown ? 1 : 0, indexedRows(resolver));
+        } finally {
+            gate.playbackStopped();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+            if (!shutdown) controller.destroy();
+            ArchosUtils.setGlobalContext(null);
+        }
+    }
+
+    private int indexedRows(ContentResolver resolver) {
+        try (Cursor rows = resolver.query(VideoStoreInternal.FILES_SCANNED, new String[]{"_id"},
+                null, null, null)) {
+            return rows.getCount();
         }
     }
 

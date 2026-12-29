@@ -572,6 +572,118 @@ public class VideoStoreImportNotificationTest {
     }
 
     @Test
+    @Config(sdk = 33)
+    public void playbackClosesMetadataPageAndResumesAfterLastSavedId() throws Exception {
+        PlaybackScanGate gate = new PlaybackScanGate();
+        MatrixCursor first = scanCursor();
+        first.addRow(new Object[]{11L, "/first.mp4", 1, 1000});
+        first.addRow(new Object[]{42L, "/next.mp4", 1, 1000});
+        MatrixCursor next = scanCursor();
+        next.addRow(new Object[]{42L, "/next.mp4", 1, 1000});
+        List<String> queries = stubPages(first, next);
+        when(retriever.getMetadata(eq("/first.mp4"), any(), any())).thenAnswer(call -> {
+            gate.playbackStarted();
+            return null;
+        });
+        CountDownLatch saved = new CountDownLatch(1);
+        when(resolver.applyBatch(eq(VideoStore.AUTHORITY), any())).thenAnswer(call -> {
+            saved.countDown();
+            return new ContentProviderResult[]{new ContentProviderResult(1)};
+        });
+        FutureTask<Void> scan = new FutureTask<>(() -> {
+            importer.doScan(resolver, service, mock(Blacklist.class));
+            return null;
+        });
+        service.mHandler.post(scan);
+        try {
+            assertTrue(saved.await(5, TimeUnit.SECONDS));
+            assertTrue(first.isClosed());
+            verify(retriever, never()).getMetadata(eq("/next.mp4"), any(), any());
+            gate.playbackStopped();
+            advanceSeconds(2);
+            gate.playbackStarted();
+            advanceSeconds(5);
+            assertTrue(PlaybackScanGate.isPaused());
+            assertFalse(scan.isDone());
+            gate.playbackStopped();
+            advanceSeconds(3);
+            scan.get(5, TimeUnit.SECONDS);
+            assertEquals(Arrays.asList("-1", "11"), queries);
+            verify(retriever).getMetadata(eq("/next.mp4"), any(), any());
+            verify(resolver, times(2)).applyBatch(eq(VideoStore.AUTHORITY), any());
+        } finally {
+            importer.interruptImport();
+            gate.playbackStopped();
+            advanceSeconds(3);
+        }
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void playbackBetweenCountAndCopyKeepsTheSameFullImport() throws Exception {
+        prepareImport();
+        PlaybackScanGate gate = new PlaybackScanGate();
+        CountDownLatch counted = new CountDownLatch(1);
+        Cursor count = mock(Cursor.class);
+        when(count.getCount()).thenReturn(1);
+        doAnswer(call -> {
+            gate.playbackStarted();
+            counted.countDown();
+            return null;
+        }).when(count).close();
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(), any(),
+                any(), eq("_id"), any(CancellationSignal.class))).thenReturn(count);
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")), any(),
+                any(Bundle.class), any(CancellationSignal.class))).thenReturn(mediaRows(1), mediaRows(1));
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            importer.doFullImport();
+            return null;
+        });
+        service.mHandler.post(task);
+        try {
+            assertTrue(counted.await(5, TimeUnit.SECONDS));
+            verify(resolver, never()).query(eq(MediaStore.Files.getContentUri("external")), any(),
+                    any(Bundle.class), any(CancellationSignal.class));
+            gate.playbackStopped();
+            advanceSeconds(3);
+            task.get(5, TimeUnit.SECONDS);
+            verifyCountAttempts(1);
+            verify(resolver).bulkInsert(eq(VideoStoreInternal.FILES_IMPORT), any());
+            verify(resolver, times(2)).query(eq(MediaStore.Files.getContentUri("external")), any(),
+                    any(Bundle.class), any(CancellationSignal.class));
+        } finally {
+            importer.interruptImport();
+            gate.playbackStopped();
+            advanceSeconds(3);
+        }
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void cleanupWakesPausedImportWithoutStartingMediaStoreQuery() throws Exception {
+        PlaybackScanGate gate = new PlaybackScanGate();
+        gate.playbackStarted();
+        CountDownLatch entered = new CountDownLatch(1);
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            entered.countDown();
+            importer.doFullImport();
+            return null;
+        });
+        prepareImport();
+        service.mHandler.post(task);
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            service.onStop(null);
+            task.get(5, TimeUnit.SECONDS);
+            verifyNoInteractions(resolver);
+            assertTrue(PlaybackScanGate.isPaused());
+        } finally {
+            gate.playbackStopped();
+            advanceSeconds(3);
+        }
+    }
+
+    @Test
     public void unboundRetrieverStopsFullWindowAndKeepsEarlierUpdates() throws Exception {
         MatrixCursor page = scanCursor();
         page.addRow(new Object[]{1L, "/image.png", 0, 0});

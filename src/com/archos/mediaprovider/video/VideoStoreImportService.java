@@ -485,6 +485,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         if (mCleanupCalled) return;
         // perform no longer possible delete_file and vob_insert db callbacks after incr or full import
         // this will also flush delete_files and vob_insert buffer tables
+        if (!mImporter.awaitScan()) return;
         processDeleteFileAndVobCallback();
         synchronized (this) {
             if (mCleanupCalled) return;
@@ -603,7 +604,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             // note: seems that the delete is performed not as a table trigger anymore but elsewhere
             // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
             // note that the db is being modified during import
-            while (isForeground) {
+            while (isForeground && mImporter.awaitScan()) {
                 try {
                     int deletedFromBatch = 0;
                     c = db.rawQuery("SELECT * FROM delete_files ORDER BY " + BaseColumns._ID + " ASC LIMIT " + WINDOW_SIZE, null);
@@ -661,7 +662,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
         // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
         // note that the db is being modified during import
-        while (isForeground) {
+        while (isForeground && mImporter.awaitScan()) {
             try {
                 c = db.rawQuery("SELECT * FROM vob_insert ORDER BY " + BaseColumns._ID + " ASC LIMIT " + WINDOW_SIZE, null);
                 cCount = c.getCount();

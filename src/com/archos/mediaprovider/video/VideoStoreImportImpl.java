@@ -139,7 +139,7 @@ public class VideoStoreImportImpl {
     }
 
     public void doFullImport() {
-        if (mCancellation.isCanceled()) return;
+        if (!awaitScan()) return;
         int countStart = getLocalCount(mCr);
         if (mCancellation.isCanceled()) return;
         if (log.isDebugEnabled()) log.debug("doFullImport: ImportState.VIDEO.setState {}", (countStart == 0 ? State.INITIAL_IMPORT : State.REGULAR_IMPORT));
@@ -165,7 +165,7 @@ public class VideoStoreImportImpl {
             }
             if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
-            if (mCancellation.isCanceled()) return;
+            if (!awaitScan()) return;
             int del = reconciliation.removed;
             updateVolumeHiddenStates(existingFiles);
             int countEnd = getLocalCount(mCr);
@@ -186,7 +186,7 @@ public class VideoStoreImportImpl {
     }
 
     void doIncrementalImport(Runnable beforeReconciliation) {
-        if (mCancellation.isCanceled()) return;
+        if (!awaitScan()) return;
         int countStart = getLocalCount(mCr);
         if (mCancellation.isCanceled()) return;
         ImportState.VIDEO.setState(countStart == 0 ? State.INITIAL_IMPORT : State.REGULAR_IMPORT);
@@ -202,12 +202,13 @@ public class VideoStoreImportImpl {
                     mCr, getMountedStorageLocations(), mCancellation);
             if (mCancellation.isCanceled()) return;
             if (!snapshot.complete) throw new IncompleteImportException("Incomplete storage snapshot");
+            if (!awaitScan()) return;
             beforeReconciliation.run();
             LocalReconciliationResult reconciliation = reconcileStorageSnapshot(mCr, snapshot, mContext);
             int copy = copySnapshotData(mCr, snapshot, maxLocal);
             if (mCancellation.isCanceled()) return;
             String existingFiles = getRemoteIdList(mCr);
-            if (mCancellation.isCanceled()) return;
+            if (!awaitScan()) return;
             int del = reconciliation.removed;
             updateVolumeHiddenStates(existingFiles);
             int countEnd = getLocalCount(mCr);
@@ -430,7 +431,7 @@ public class VideoStoreImportImpl {
     private static void loadImportedIdentityPages(ContentResolver cr, StorageLocation location,
             String storagePrefix, ReconciliationSnapshot snapshot) {
         long lastSeenId = -1;
-        while (!snapshot.cancellation.isCanceled()) {
+        while (PlaybackScanGate.awaitIdle(snapshot.cancellation)) {
             Cursor imported = null;
             int rowsRead = 0;
             long pageLastId = lastSeenId;
@@ -481,7 +482,7 @@ public class VideoStoreImportImpl {
             String storagePrefix, String[] projection, String selection,
             ReconciliationSnapshot snapshot) {
         long lastSeenId = -1;
-        while (!snapshot.cancellation.isCanceled()) {
+        while (PlaybackScanGate.awaitIdle(snapshot.cancellation)) {
             Cursor mediaStore = null;
             int rowsRead = 0;
             long pageLastId = lastSeenId;
@@ -566,7 +567,7 @@ public class VideoStoreImportImpl {
     // Quitting the looper alone cannot cancel a synchronous Binder query.
     private static Cursor queryMediaStore(ContentResolver cr, MediaStoreQuery phase, String[] projection,
             String selection, String[] selectionArgs, int limit, int offset, CancellationSignal cancellation) {
-        cancellation.throwIfCanceled();
+        PlaybackScanGate.checkpoint(cancellation);
         Uri uri = MediaStore.Files.getContentUri("external");
         long start = SystemClock.elapsedRealtime();
         try {
@@ -620,7 +621,7 @@ public class VideoStoreImportImpl {
     private static void reconcileStableIds(ContentResolver cr, ReconciliationSnapshot snapshot,
             LocalReconciliationResult result) {
         for (MediaStoreIdentity destination : snapshot.mediaStoreById.values()) {
-            if (snapshot.cancellation.isCanceled()) return;
+            if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) return;
             ImportIdentity source = snapshot.importedById.get(destination.id);
             if (source == null || TextUtils.equals(source.path, destination.path)) continue;
 
@@ -666,12 +667,14 @@ public class VideoStoreImportImpl {
         Map<IdentityKey, List<ImportIdentity>> oldBuckets = new HashMap<>();
         Map<IdentityKey, List<MediaStoreIdentity>> newBuckets = new HashMap<>();
         for (ImportIdentity identity : snapshot.importedById.values()) {
+            if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) return;
             if (!snapshot.mediaStoreIds.contains(identity.id) && identity.canMatch()
                     && !new File(identity.path).exists()) {
                 addToBucket(oldBuckets, new IdentityKey(identity), identity);
             }
         }
         for (MediaStoreIdentity identity : snapshot.mediaStoreById.values()) {
+            if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) return;
             if (identity.canMatch()) {
                 addToBucket(newBuckets, new IdentityKey(identity), identity);
             }
@@ -679,7 +682,7 @@ public class VideoStoreImportImpl {
 
         Set<Long> remappedDestinationIds = new HashSet<>();
         for (Map.Entry<IdentityKey, List<ImportIdentity>> entry : oldBuckets.entrySet()) {
-            if (snapshot.cancellation.isCanceled()) return;
+            if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) return;
             List<MediaStoreIdentity> destinations = newBuckets.get(entry.getKey());
             if (destinations == null) continue;
             for (ImportIdentity source : entry.getValue()) {
@@ -721,6 +724,7 @@ public class VideoStoreImportImpl {
         if (snapshot.cancellation.isCanceled()) return;
         List<ImportIdentity> missingList = new ArrayList<>();
         for (ImportIdentity identity : snapshot.importedById.values()) {
+            if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) return;
             StorageLocation location = snapshot.importedLocations.get(identity.id);
             if (location == null || !location.primary || snapshot.mediaStoreIds.contains(identity.id)
                     || remappedSourceIds.contains(identity.id) || new File(identity.path).exists()) {
@@ -742,7 +746,7 @@ public class VideoStoreImportImpl {
         final int BATCH_SIZE = 50;
         try {
             for (int i = 0; i < totalMissing; i += BATCH_SIZE) {
-                if (snapshot.cancellation.isCanceled()) break;
+                if (!PlaybackScanGate.awaitIdle(snapshot.cancellation)) break;
                 int end = Math.min(i + BATCH_SIZE, totalMissing);
                 List<ImportIdentity> candidates = missingList.subList(i, end);
                 List<ImportIdentity> batch = new ArrayList<>(candidates.size());
@@ -980,9 +984,15 @@ public class VideoStoreImportImpl {
         boolean syncTrakt;
         // Only a full, successfully written window can advance the scan.
         long lastId = -1;
+        boolean pausedBeforeFirstRow;
     }
 
     ScanBatch handleScanCursor(Cursor c, ContentResolver cr, Context context, Blacklist blacklist) {
+        return handleScanCursor(c, cr, context, blacklist, false);
+    }
+
+    private ScanBatch handleScanCursor(Cursor c, ContentResolver cr, Context context,
+            Blacklist blacklist, boolean paged) {
         ScanBatch batch = new ScanBatch();
         if (c == null) return batch;
 
@@ -1000,7 +1010,15 @@ public class VideoStoreImportImpl {
             NfoParser.ImportContext importContext = new NfoParser.ImportContext();
             // Some providers ignore the requested limit.
             int count = 0;
-            while (!mCancellation.isCanceled() && count < WINDOW_SIZE && c.moveToNext()) {
+            while (!mCancellation.isCanceled() && count < WINDOW_SIZE) {
+                if (paged && PlaybackScanGate.isPaused()) {
+                    // Flush completed rows and release the cursor before waiting. A failed
+                    // applyBatch below invalidates lastId as it does for a full page.
+                    if (scanned == 0) batch.pausedBeforeFirstRow = true;
+                    else batch.lastId = c.getLong(0);
+                    break;
+                }
+                if (!c.moveToNext()) break;
                 count++;
                 ImportState.VIDEO.setRemainingCount(remaining--);
                 if (log.isDebugEnabled()) log.debug("handleScanCursor: ImportState.VIDEO.setRemainingCount {} count {}", remaining, count);
@@ -1189,7 +1207,7 @@ public class VideoStoreImportImpl {
     /** executes metadata scan of files defined by Uri */
     public void doScan(Uri what) {
         // TODO MARC only works with local storage does not work with FileEditor editor = FileEditorFactoryWithUpnp.getFileEditorForUrl(what, null);
-        if (mCancellation.isCanceled()) return;
+        if (!awaitScan()) return;
         if (log.isDebugEnabled()) log.debug("doScan: Scanning Metadata single uri: {}", what);
         if (what == null) return;
         String path = what.getPath();
@@ -1225,11 +1243,12 @@ public class VideoStoreImportImpl {
         boolean syncTrakt = false;
         // A future modification time can keep even a successfully updated row eligible.
         // Page by ID so each file is attempted at most once per pass.
-        while (!mCancellation.isCanceled()) {
+        while (awaitScan()) {
             try {
                 Cursor c = queryIdentityPage(cr, VideoStoreInternal.FILES, ID_DATA_PROJ,
                         WHERE_UNSCANNED + " AND _id > ?", new String[]{String.valueOf(lastId)});
-                ScanBatch batch = handleScanCursor(c, cr, context, blacklist);
+                ScanBatch batch = handleScanCursor(c, cr, context, blacklist, true);
+                if (batch.pausedBeforeFirstRow) continue;
                 syncTrakt |= batch.syncTrakt;
                 if (batch.lastId <= lastId) break;
                 lastId = batch.lastId;
@@ -1435,7 +1454,7 @@ public class VideoStoreImportImpl {
         BulkInserter inserter = new BulkInserter(VideoStoreInternal.FILES_IMPORT, cr, 2000);
         int pending = 0;
         for (MediaStoreIdentity identity : snapshot.mediaStoreById.values()) {
-            if (mCancellation.isCanceled()) break;
+            if (!awaitScan()) break;
             if (identity.id <= minimum || snapshot.importedIds.contains(identity.id)) continue;
             ContentValues values = new ContentValues(identity.values);
             values.put(BaseColumns._ID, identity.id);
@@ -1695,7 +1714,7 @@ public class VideoStoreImportImpl {
         }
         int purged = 0;
         try {
-            while (!cancellation.isCanceled()) {
+            while (PlaybackScanGate.awaitIdle(cancellation)) {
                 List<Long> ids = queryIds(cr, selection, args);
                 if (ids.isEmpty()) break;
                 int deleted = deleteIdsInOneTransaction(cr, VideoStoreInternal.FILES_IMPORT,
@@ -1988,31 +2007,34 @@ public class VideoStoreImportImpl {
 
     private static void verifyAndHideDeletedFiles(ContentResolver cr, String whereClause,
             long timestamp, String logTag, CancellationSignal cancellation) {
-        Cursor c = null;
         try {
-            // Get list of files that aren't in MediaStore
-            c = cr.query(VideoStoreInternal.FILES_IMPORT,
-                    new String[]{"_id", "_data"},
-                    whereClause,
-                    null,
-                    null);
-
-            if (c == null) return;
-
-            java.io.File file;
             StringBuilder toHide = new StringBuilder();
             StringBuilder toUnhide = new StringBuilder();
-
-            while (!cancellation.isCanceled() && c.moveToNext()) {
-                long id = c.getLong(0);
-                String filePath = c.getString(1);
-
-                if (filePath == null) continue;
-
-                file = new java.io.File(filePath);
-                StringBuilder target = file.exists() ? toUnhide : toHide;
-                if (target.length() > 0) target.append(',');
-                target.append(id);
+            // File.exists() can be slow on USB. Release the cursor if playback starts
+            // and continue with the first unchecked file after playback.
+            long lastId = -1;
+            boolean more = true;
+            while (more) {
+                if (!PlaybackScanGate.awaitIdle(cancellation)) return;
+                String selection = lastId < 0 ? whereClause : "(" + whereClause + ") AND _id > ?";
+                String[] args = lastId < 0 ? null : new String[]{Long.toString(lastId)};
+                try (Cursor c = cr.query(VideoStoreInternal.FILES_IMPORT, new String[]{"_id", "_data"},
+                        selection, args, "_id ASC")) {
+                    if (c == null) return;
+                    while (!PlaybackScanGate.isPaused()) {
+                        if (cancellation.isCanceled()) return;
+                        if (!c.moveToNext()) {
+                            more = false;
+                            break;
+                        }
+                        lastId = c.getLong(0);
+                        String filePath = c.getString(1);
+                        if (filePath == null) continue;
+                        StringBuilder target = new File(filePath).exists() ? toUnhide : toHide;
+                        if (target.length() > 0) target.append(',');
+                        target.append(lastId);
+                    }
+                }
             }
 
             int hiddenCount = 0;
@@ -2037,8 +2059,6 @@ public class VideoStoreImportImpl {
             if (log.isDebugEnabled()) log.debug("{}: verified files - hidden {}, found existing but unindexed {}", logTag, hiddenCount, existingCount);
         } catch (Exception e) {
             log.error("verifyAndHideDeletedFiles: error verifying files", e);
-        } finally {
-            if (c != null) c.close();
         }
     }
 
@@ -2227,7 +2247,11 @@ public class VideoStoreImportImpl {
         return false;
     }
 
+    boolean awaitScan() {
+        return PlaybackScanGate.awaitIdle(mCancellation);
+    }
+
     public void interruptImport() {
-        mCancellation.cancel();
+        PlaybackScanGate.cancel(mCancellation);
     }
 }
