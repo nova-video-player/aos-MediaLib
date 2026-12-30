@@ -34,13 +34,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Links episodes to the show of their already identified siblings.
  * <p>
  * File names such as "@ADL-Drama.Show.Name.S01E01.mkv" cannot be found online because of their
- * prefix. Once one of them has been identified (typically by hand), the other files of the same
- * folder sharing the exact same parsed name belong to the same show.
+ * prefix. Once one of them has been identified (typically by hand), the files of the same folder
+ * whose names differ in nothing but the episode number belong to the same show. The parsed name is
+ * not enough: it is only the prefix for names such as "@ADL_Drama-E09.Show.Name.mkv".
  */
 final class SiblingEpisodes {
 
@@ -49,6 +52,23 @@ final class SiblingEpisodes {
     // Files to link without searching first. The app and the scrape service share a process;
     // should it die, they are searched as usual and linked if nothing is found.
     private static final Set<Long> sQueued = ConcurrentHashMap.newKeySet();
+
+    // tags describing the encode, which may differ between the episodes of one series
+    private static final Pattern QUALITY_TAGS = Pattern.compile(
+            "(?i)(?<![\\p{L}\\p{N}])(?:"
+            + "480[pi]|576[pi]|720p|1080[pi]|2160p|4k|uhd"
+            + "|blu[ ._-]?ray|b[dr]rip|dvdrip|hdrip|hdtv|web[ ._-]?(?:dl|rip)|(?-i:WEB)|remux"
+            + "|[xh][ ._]?26[45]|hevc|avc|av1|xvid|(?:8|10)[ ._-]?bit|hdr(?:10)?"
+            + "|(?:aac|e?ac3|ddp|dd\\+|dd(?=[257][ ._][01])|dts(?:[ ._-]?hd(?:[ ._-]?ma)?)?"
+            + "|truehd|flac)(?:[ ._-]?[2567][ ._][01])?|atmos"
+            + ")(?![\\p{L}\\p{N}])");
+    // "E09", "Ep 9", "Episode 9" and "1x09"
+    private static final Pattern[] EPISODE_MARKERS = {
+            Pattern.compile("(?i)(?<!\\p{L})(?:episode|ep|e)[\\s._-]*(\\d{1,4})(?!\\d)"),
+            Pattern.compile("(?i)(?<!\\d)\\d{1,2}x(\\d{1,4})(?!\\d)")
+    };
+    private static final Pattern EMPTY_BRACKETS = Pattern.compile("[\\[({][ ._-]*[\\])}]");
+    private static final Pattern SEPARATORS = Pattern.compile("[\\s._-]+");
 
     private SiblingEpisodes() {
     }
@@ -85,13 +105,35 @@ final class SiblingEpisodes {
         if (path == null) return null;
         int slash = path.lastIndexOf('/');
         if (slash < 0) return null;
-        Map<String, String> parsed = ShowUtils.parseShowName(path.substring(slash + 1));
+        String filename = path.substring(slash + 1);
+        Map<String, String> parsed = ShowUtils.parseShowName(filename);
         if (parsed == null) return null;
         String name = parsed.get(ShowUtils.SHOW);
         if (name == null || name.isEmpty()) return null;
-        // year and country tell remakes apart
-        return path.substring(0, slash) + '/' + name.toLowerCase(Locale.ROOT)
-                + '|' + parsed.get(ShowUtils.YEAR) + '|' + parsed.get(ShowUtils.ORIGIN);
+        String template = nameTemplate(filename, parsed.get(ShowUtils.EPNUM));
+        return template == null ? null : path.substring(0, slash + 1) + template;
+    }
+
+    /**
+     * @return the file name without extension, quality tags and episode number, or null if the
+     * episode number cannot be located in it
+     */
+    private static String nameTemplate(String filename, String episode) {
+        if (episode == null) return null;
+        int dot = filename.lastIndexOf('.');
+        String name = dot > 0 ? filename.substring(0, dot) : filename;
+        for (Pattern marker : EPISODE_MARKERS) {
+            Matcher m = marker.matcher(name);
+            while (m.find()) {
+                if (Integer.parseInt(m.group(1)) != Integer.parseInt(episode)) continue;
+                name = name.substring(0, m.start(1)) + '#' + name.substring(m.end(1));
+                name = QUALITY_TAGS.matcher(name).replaceAll("");
+                name = EMPTY_BRACKETS.matcher(name).replaceAll("");
+                name = SEPARATORS.matcher(name).replaceAll(" ");
+                return name.trim().toLowerCase(Locale.ROOT);
+            }
+        }
+        return null;
     }
 
     /**
