@@ -337,7 +337,7 @@ public class VideoProvider extends ContentProvider implements DefaultLifecycleOb
                 break;
             case VIDEO_LIST: {
                 qb.setTables(ListTables.VIDEO_LIST_TABLE);
-                qb.appendWhere(VideoStore.List.Columns.ID+"=?");
+                qb.appendWhere(VideoStore.VideoList.Columns.LIST_ID+"=?");
                 prependArgs.add(FileUtils.getName(uri));
                 break;
             }
