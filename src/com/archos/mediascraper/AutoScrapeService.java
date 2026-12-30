@@ -1058,19 +1058,26 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                         searchInfo.setOriginalUri(fileUri);
                                         searchInfo.aggressiveScan = shouldRescanOnlyNotFound;
                                         searchInfo.scrapeFromDB = shouldScrapeFromDB;
-                                        // An identified episode of the same series in the same folder
-                                        // is more reliable than a new online search on the file name
-                                        SiblingEpisodes.Show siblingShow = null;
-                                        if (searchInfo instanceof TvShowSearchInfo && !searchInfo.skipScraping) {
-                                            siblingShow = SiblingEpisodes.findShow(AutoScrapeService.this,
-                                                    cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.MediaColumns.DATA)));
+                                        boolean isEpisode = searchInfo instanceof TvShowSearchInfo && !searchInfo.skipScraping;
+                                        String path = cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.MediaColumns.DATA));
+                                        // A file queued by a manual match takes that show directly:
+                                        // searching its name could return an unrelated show
+                                        SiblingEpisodes.Show siblingShow = isEpisode && SiblingEpisodes.isQueued(ID)
+                                                ? SiblingEpisodes.findShow(AutoScrapeService.this, path) : null;
+                                        if (siblingShow == null) {
+                                            result = scraper.getAutoDetails(searchInfo);            //SEARCH FOR MOVIE!
+                                            if (isEpisode && SiblingEpisodes.foundNothing(result)) {
+                                                siblingShow = SiblingEpisodes.findShow(AutoScrapeService.this, path);
+                                            }
                                         }
                                         if (siblingShow != null) {
                                             TvShowSearchInfo episodeInfo = (TvShowSearchInfo) searchInfo;
                                             result = SiblingEpisodes.getDetails(AutoScrapeService.this, siblingShow,
                                                     fileUri, episodeInfo.getSeason(), episodeInfo.getEpisode());
-                                        } else {
-                                            result = scraper.getAutoDetails(searchInfo);            //SEARCH FOR MOVIE!
+                                        }
+                                        // keep the file queued through network errors
+                                        if (result.status == ScrapeStatus.OKAY || result.status == ScrapeStatus.NOT_FOUND) {
+                                            SiblingEpisodes.unqueue(ID);
                                         }
                                         if (log.isTraceEnabled()) log.trace("startScraping: {} {}", ((result.tag != null) ? result.tag.getTitle() : null), ((result.tag != null) ? result.tag.getOnlineId() : null));
                                     }
@@ -1296,12 +1303,12 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
 
     /**
      * Called after an episode has been saved. When it was not saved by the scrape loop (manual
-     * scrape, NFO import), gives its not found siblings another chance.
+     * scrape, NFO import), queues its unmatched siblings to be linked to the same show.
      */
     static void onEpisodeSaved(Context context, long videoId) {
         if (sScrapeWorker.get() == Thread.currentThread()) return;
         try {
-            if (isEnable(context) && SiblingEpisodes.requeueNotFound(context, videoId) > 0) {
+            if (isEnable(context) && SiblingEpisodes.queueForLinking(context, videoId) > 0) {
                 startService(context);
             }
         } catch (RuntimeException e) {

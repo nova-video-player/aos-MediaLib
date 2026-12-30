@@ -32,6 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Links episodes to the show of their already identified siblings.
@@ -44,7 +46,25 @@ final class SiblingEpisodes {
 
     private static final Logger log = LoggerFactory.getLogger(SiblingEpisodes.class);
 
+    // Files to link without searching first. The app and the scrape service share a process;
+    // should it die, they are searched as usual and linked if nothing is found.
+    private static final Set<Long> sQueued = ConcurrentHashMap.newKeySet();
+
     private SiblingEpisodes() {
+    }
+
+    static boolean isQueued(long videoId) {
+        return sQueued.contains(videoId);
+    }
+
+    static void unqueue(long videoId) {
+        sQueued.remove(videoId);
+    }
+
+    /** @return true if the online search worked but had no result. Errors do not count. */
+    static boolean foundNothing(ScrapeDetailResult result) {
+        // an OKAY result without tags is turned into ERROR by ScrapeDetailResult
+        return result.status == ScrapeStatus.NOT_FOUND;
     }
 
     static final class Show {
@@ -134,12 +154,13 @@ final class SiblingEpisodes {
     }
 
     /**
-     * Puts the siblings of an episode which automatic scraping gave up on back in the queue.
-     * Files whose info the user deleted are left alone.
+     * Queues the unmatched siblings of a manually matched episode to be linked to its show, and
+     * puts those which automatic scraping gave up on back in line. Files whose info the user
+     * deleted are left alone.
      *
-     * @return the number of files queued again
+     * @return the number of files queued
      */
-    static int requeueNotFound(Context context, long videoId) {
+    static int queueForLinking(Context context, long videoId) {
         ContentResolver cr = context.getContentResolver();
         String path = null;
         try (Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -153,21 +174,23 @@ final class SiblingEpisodes {
         List<Long> ids = new ArrayList<>();
         try (Cursor c = cr.query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
                 new String[] { BaseColumns._ID, VideoStore.MediaColumns.DATA },
-                VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID + "="
-                        + AutoScrapeService.SCRAPER_ID_AUTO_NOT_FOUND + " AND " + WHERE_IN_FOLDER,
+                VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID + " IN (0,"
+                        + AutoScrapeService.SCRAPER_ID_AUTO_NOT_FOUND + ") AND " + WHERE_IN_FOLDER,
                 new String[] { folderPattern(path) }, null)) {
             while (c != null && c.moveToNext()) {
-                if (key.equals(seriesKey(c.getString(1)))) ids.add(c.getLong(0));
+                long id = c.getLong(0);
+                if (id != videoId && key.equals(seriesKey(c.getString(1)))) ids.add(id);
             }
         }
 
         ContentValues values = new ContentValues();
         values.put(VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID, "0");
         for (long id : ids) {
+            sQueued.add(id);
             cr.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, BaseColumns._ID + "=?",
                     new String[] { String.valueOf(id) });
         }
-        if (log.isDebugEnabled()) log.debug("requeueNotFound: {} siblings of {}", ids.size(), path);
+        if (log.isDebugEnabled()) log.debug("queueForLinking: {} siblings of {}", ids.size(), path);
         return ids.size();
     }
 }
