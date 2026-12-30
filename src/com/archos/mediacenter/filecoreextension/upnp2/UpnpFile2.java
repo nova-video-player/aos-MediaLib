@@ -28,10 +28,16 @@ import com.archos.filecorelibrary.AuthenticationException;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.SftpException;
 
+import org.jupnp.support.model.ProtocolInfo;
+import org.jupnp.support.model.Res;
 import org.jupnp.support.model.item.Item;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class UpnpFile2 extends MetaFile2 {
 
@@ -52,6 +58,11 @@ public class UpnpFile2 extends MetaFile2 {
 
     /** the http url to get a thumbnail image */
     private final String mThumbnailUri;
+
+    private static final List<String> SUBTITLE_EXTENSIONS = Arrays.asList("srt", "vtt", "ssa", "ass", "smi", "sub");
+
+    /** subtitles advertised by the server for this item: http url to file extension */
+    private final LinkedHashMap<String, String> mSubtitles = new LinkedHashMap<>();
 
     /**
      * Container (i.e. directory) constructor
@@ -89,6 +100,57 @@ public class UpnpFile2 extends MetaFile2 {
             mThumbnailUri=null;
 
         mUri = Uri.withAppendedPath(parentUri, getName()).toString();
+
+        for (Res res : item.getResources()) {
+            String extension = subtitleExtension(res);
+            if (extension != null) mSubtitles.put(res.getValue().trim(), extension);
+        }
+    }
+
+    /** @return the subtitle file extension for this resource, null if it is not a subtitle */
+    private static String subtitleExtension(Res res) {
+        if (res == null || res.getValue() == null) return null;
+        ProtocolInfo protocolInfo = res.getProtocolInfo();
+        String mimeType = protocolInfo != null ? protocolInfo.getContentFormat() : null;
+        if (mimeType == null) return null;
+        mimeType = mimeType.toLowerCase(Locale.ROOT);
+        int parameters = mimeType.indexOf(';');
+        if (parameters >= 0) mimeType = mimeType.substring(0, parameters).trim();
+        String fallback;
+        switch (mimeType) {
+            case "text/srt":
+            case "text/x-srt":
+            case "text/x-subrip":
+            case "application/x-srt":
+            case "application/x-subrip":
+                fallback = "srt";
+                break;
+            case "text/vtt":
+                fallback = "vtt";
+                break;
+            case "text/x-ssa":
+            case "application/x-ssa":
+                fallback = "ssa";
+                break;
+            case "text/x-ass":
+            case "application/x-ass":
+                fallback = "ass";
+                break;
+            case "smi/caption":
+            case "application/x-sami":
+                fallback = "smi";
+                break;
+            case "text/plain":
+                fallback = null; // only a subtitle if the url says so
+                break;
+            default:
+                return null;
+        }
+        // Servers mislabel formats, the extension of the url is more reliable
+        String name = Uri.parse(res.getValue().trim()).getLastPathSegment();
+        String extension = name != null ? MimeUtils.getExtension(name) : null;
+        if (extension != null) extension = extension.toLowerCase(Locale.ROOT);
+        return SUBTITLE_EXTENSIONS.contains(extension) ? extension : fallback;
     }
 
     /**
@@ -199,6 +261,37 @@ public class UpnpFile2 extends MetaFile2 {
         if(mThumbnailUri!=null)
             return Uri.parse(mThumbnailUri);
         return null;
+    }
+
+    /** @return subtitles advertised by the server for this item: http url to file extension */
+    public Map<String, String> getSubtitles() {
+        return Collections.unmodifiableMap(mSubtitles);
+    }
+
+    /**
+     * Browse the server again to get the subtitles of a video. Blocking, not for the main thread.
+     * @param video upnp uri of the item
+     * @param stream http uri being played, or the upnp uri when it is not known
+     */
+    public static Map<String, String> findSubtitles(Uri video, Uri stream)
+            throws IOException, AuthenticationException, SftpException, JSchException {
+        Uri parentUri = FileUtils.getParentUrl(video);
+        if (parentUri == null) return Collections.emptyMap();
+        return findSubtitles(RawListerFactoryWithUpnp.getRawListerForUrl(parentUri).getFileList(), video, stream);
+    }
+
+    static Map<String, String> findSubtitles(List<MetaFile2> files, Uri video, Uri stream) {
+        if (files == null) return Collections.emptyMap();
+        UpnpFile2 found = null;
+        for (MetaFile2 file : files) {
+            if (!(file instanceof UpnpFile2) || file.isDirectory()) continue;
+            // Titles are not unique in a container, the stream is
+            if (file.getStreamingUri().equals(stream)) return ((UpnpFile2) file).getSubtitles();
+            if (found == null && Uri.decode(file.getUri().toString()).equals(Uri.decode(video.toString()))) {
+                found = (UpnpFile2) file;
+            }
+        }
+        return found != null ? found.getSubtitles() : Collections.emptyMap();
     }
 
     @Override

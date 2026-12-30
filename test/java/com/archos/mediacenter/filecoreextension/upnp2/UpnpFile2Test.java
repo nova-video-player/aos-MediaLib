@@ -4,6 +4,8 @@ import static org.junit.Assert.*;
 
 import android.net.Uri;
 
+import com.archos.filecorelibrary.MetaFile2;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.jupnp.support.contentdirectory.DIDLParser;
@@ -12,6 +14,11 @@ import org.jupnp.support.model.Res;
 import org.jupnp.support.model.item.Item;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -71,5 +78,49 @@ public class UpnpFile2Test {
         assertEquals(-1L, file.length());       // sentinel for unknown size
         assertFalse(file.isDirectory());
         assertTrue(file.isFile());
+    }
+
+    private static UpnpFile2 item(String title, String... resources) throws Exception {
+        StringBuilder didl = new StringBuilder("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\""
+                + " xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
+                + "<item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>" + title + "</dc:title>"
+                + "<upnp:class>object.item.videoItem</upnp:class>");
+        for (int i = 0; i < resources.length; i += 2) {
+            didl.append("<res protocolInfo=\"http-get:*:").append(resources[i]).append(":*\">")
+                    .append(resources[i + 1]).append("</res>");
+        }
+        Item item = new DIDLParser().parse(didl + "</item></DIDL-Lite>").getItems().get(0);
+        return new UpnpFile2(item, resources[0], Uri.parse("upnp://1/0"), item.getFirstResource().getValue(), null);
+    }
+
+    @Test
+    public void subtitleResourcesAreKeptWithTheirExtension() throws Exception {
+        UpnpFile2 file = item("Movie",
+                "video/x-matroska", "http://host/MediaItems/1.mkv",
+                "text/srt", "http://host/Captions/1.srt",
+                "application/x-subrip", "http://host/sub?id=2",
+                "text/srt", "http://host/3.ASS",
+                "text/plain", "http://host/4.vtt",
+                "text/plain", "http://host/readme.txt",
+                "image/jpeg", "http://host/AlbumArt/1.jpg");
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("http://host/Captions/1.srt", "srt");
+        expected.put("http://host/sub?id=2", "srt");
+        expected.put("http://host/3.ASS", "ass");
+        expected.put("http://host/4.vtt", "vtt");
+        assertEquals(expected, file.getSubtitles());
+        assertEquals("http://host/MediaItems/1.mkv", file.getStreamingUri().toString());
+    }
+
+    @Test
+    public void subtitlesAreLookedUpByStreamThenByItem() throws Exception {
+        UpnpFile2 first = item("Movie", "video/mp4", "http://host/1.mp4", "text/srt", "http://host/1.srt");
+        UpnpFile2 second = item("Movie", "video/mp4", "http://host/2.mp4", "text/srt", "http://host/2.srt");
+        List<MetaFile2> files = Arrays.asList(new UpnpFile2("Folder", "9", Uri.parse("upnp://1/0")), first, second);
+        assertEquals(second.getSubtitles(),
+                UpnpFile2.findSubtitles(files, second.getUri(), Uri.parse("http://host/2.mp4")));
+        assertEquals(first.getSubtitles(), UpnpFile2.findSubtitles(files, first.getUri(), first.getUri()));
+        assertTrue(UpnpFile2.findSubtitles(files, Uri.parse("upnp://1/0/Other"), Uri.parse("http://host/3.mp4")).isEmpty());
+        assertTrue(UpnpFile2.findSubtitles(null, first.getUri(), first.getUri()).isEmpty());
     }
 }
