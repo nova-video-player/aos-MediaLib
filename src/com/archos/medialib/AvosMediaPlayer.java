@@ -35,6 +35,12 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+
+import com.archos.filecorelibrary.MetaFile2;
+import com.archos.filecorelibrary.StreamOverHttp;
 
 public class AvosMediaPlayer implements IMediaPlayer {
 
@@ -58,6 +64,42 @@ public class AvosMediaPlayer implements IMediaPlayer {
     private SurfaceHolder mSurfaceHolder;
     private boolean mStayAwake;
     private SmbProxy mSmbProxy = null;
+    private final List<StreamOverHttp> mExternalAudioStreams = new ArrayList<>();
+
+    public void setDataSource(Context context, Uri uri, Map<String, String> headers,
+                              Map<MetaFile2, String> externalAudio) throws IOException {
+        Map<String, String> options = headers == null ? new HashMap<>() : new HashMap<>(headers);
+        List<StreamOverHttp> streams = new ArrayList<>();
+        boolean installed = false;
+        try {
+            int index = 0;
+            for (Map.Entry<MetaFile2, String> track : externalAudio.entrySet()) {
+                MetaFile2 file = track.getKey();
+                try {
+                    StreamOverHttp stream = StreamOverHttp.forLocalPlayback(file, "application/octet-stream");
+                    streams.add(stream);
+                    options.put("extra_audio_" + index++, stream.getEncodedUri(file.getName())
+                            + "\n" + track.getValue());
+                } catch (IOException e) {
+                    log.warn("Could not stream external audio ({})", e.getClass().getSimpleName());
+                }
+            }
+            setDataSource(context, uri, options);
+            synchronized (mLifecycleLock) {
+                ensureOpen();
+                mExternalAudioStreams.addAll(streams);
+                installed = true;
+            }
+        } finally {
+            if (!installed) streams.forEach(StreamOverHttp::close);
+        }
+    }
+
+    private void closeExternalAudio() {
+        mExternalAudioStreams.forEach(StreamOverHttp::close);
+        mExternalAudioStreams.clear();
+    }
+
     private final Object mLifecycleLock = new Object();
     private boolean mReleased;
 
@@ -281,6 +323,7 @@ public class AvosMediaPlayer implements IMediaPlayer {
         synchronized (mLifecycleLock) {
             ensureOpen();
             stayAwake(false);
+            closeExternalAudio();
             nativeReset();
             // make sure none of the listeners get called anymore
             mEventHandler.removeCallbacksAndMessages(null);
@@ -392,6 +435,7 @@ public class AvosMediaPlayer implements IMediaPlayer {
             mSmbProxy = null;
             try {
                 if (proxy != null) proxy.stop();
+                closeExternalAudio();
             } finally {
                 nativeRelease();
                 if (mEventHandler != null) mEventHandler.removeCallbacksAndMessages(null);
