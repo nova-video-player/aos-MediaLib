@@ -636,11 +636,22 @@ public final class VideoStore {
                 return whereArgs;
             }
 
+            /** Deletes the item, unless the user changed its status since it was read. */
             public int deleteFromDb(Context context){
                 //was deleted online
-                String whereString = getDBWhereString();
-                String [] whereArgs = getDBWhereArgs();
-                return context.getContentResolver().delete(List.getListUri(listId), whereString, whereArgs);
+                return context.getContentResolver().delete(List.getListUri(listId), getUnchangedWhereString(), getDBWhereArgs());
+            }
+
+            /** Marks the item as synced, unless the user changed its status since it was read. */
+            public void setSyncedInDb(Context context){
+                ContentValues values = new ContentValues();
+                values.put(List.Columns.SYNC_STATUS, List.SyncStatus.STATUS_OK);
+                if(context.getContentResolver().update(List.getListUri(listId), values, getUnchangedWhereString(), getDBWhereArgs()) > 0)
+                    syncStatus = List.SyncStatus.STATUS_OK;
+            }
+
+            private String getUnchangedWhereString(){
+                return getDBWhereString() + " AND " + List.Columns.SYNC_STATUS + " = " + syncStatus;
             }
         }
     }
@@ -716,6 +727,21 @@ public final class VideoStore {
         public static Uri getListUri(long listID) {
 
             return Uri.withAppendedPath(LIST_CONTENT_URI, String.valueOf(listID));
+        }
+
+        /**
+         * Deletes a list. A list known by Trakt is only marked as deleted, so that the next sync
+         * can delete it there instead of restoring it.
+         */
+        public static void delete(ContentResolver resolver, long listId) {
+            String[] args = { String.valueOf(listId) };
+            // checked by the deletion itself, as a sync may be giving its Trakt ID to the list
+            if (resolver.delete(LIST_CONTENT_URI, Columns.ID + " = ? AND ifnull("
+                    + Columns.TRAKT_ID + ", 0) <= 0", args) == 0) {
+                ContentValues values = new ContentValues();
+                values.put(Columns.SYNC_STATUS, SyncStatus.STATUS_DELETED);
+                resolver.update(LIST_CONTENT_URI, values, Columns.ID + " = ?", args);
+            }
         }
     }
 

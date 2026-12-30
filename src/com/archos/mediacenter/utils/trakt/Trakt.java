@@ -1031,6 +1031,7 @@ public class Trakt {
                         return null;
                     } else if (res.code() == 404) {
                         log.error("exec request error: resource not found (404)");
+                        mLastExecException = null; // a previous trial may have failed
                         return null; // Handle 404 error specifically
                     } else if (res.code() == 423) {
                         log.error("exec request error: account locked (423) - no retry");
@@ -1039,6 +1040,7 @@ public class Trakt {
                         throw new Exception(res.errorBody().toString());
                 }
             }
+            mLastExecException = null; // a previous trial may have failed
             return res.body();
         } catch (SessionChangedException e) {
             mLastExecException = new AuthentificationError();
@@ -1101,10 +1103,11 @@ public class Trakt {
 
     public Result deleteList(int trial, String id) {
         if (log.isDebugEnabled()) log.debug("deleteList");
-        Void response = exec(mTraktV2.users().deleteList(UserSlug.ME, id));
-        if (response == null)
-            return handleRet(null, mLastExecException != null ? mLastExecException : new Exception(), null, ObjectType.NULL);
-        return handleRet(null, null, response, ObjectType.NULL);
+        exec(mTraktV2.users().deleteList(UserSlug.ME, id));
+        // success has no body, and a list not found is already deleted: only an exception is a failure
+        if (mLastExecException != null)
+            return handleRet(null, mLastExecException, null, ObjectType.NULL);
+        return Result.getSuccess();
         /*
         if (response.getStatus() == 200)
             return handleRet(null, null, response, ObjectType.RETOFIT_RESPONSE);

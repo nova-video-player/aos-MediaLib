@@ -500,7 +500,11 @@ public class VideoProvider extends ContentProvider implements DefaultLifecycleOb
             case VIDEO_LIST: {
                 int listId = Integer.valueOf(FileUtils.getName(uri));
                 values.put(VideoStore.VideoList.Columns.LIST_ID,listId);
-                db.insertWithOnConflict(ListTables.VIDEO_LIST_TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                // an entry imported from Trakt is already synced: it must not overwrite a pending local change
+                Integer syncStatus = values.getAsInteger(VideoStore.List.Columns.SYNC_STATUS);
+                boolean isImport = syncStatus != null && syncStatus == VideoStore.List.SyncStatus.STATUS_OK;
+                db.insertWithOnConflict(ListTables.VIDEO_LIST_TABLE, null, values,
+                        isImport ? SQLiteDatabase.CONFLICT_IGNORE : SQLiteDatabase.CONFLICT_REPLACE);
                 newUri = uri;
                 notifyAllContentUri();
                 break;
