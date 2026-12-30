@@ -46,6 +46,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * Created by vapillon on 06/05/15.
@@ -53,7 +54,6 @@ import java.util.List;
 public class UpnpRawLister extends RawLister  {
 
     private static final Logger log = LoggerFactory.getLogger(UpnpRawLister.class);
-    private final Object mLock;
 
     /**
      * The static part of our Upnp stuff
@@ -85,7 +85,6 @@ public class UpnpRawLister extends RawLister  {
         UpnpServiceManager.restartUpnpServiceIfWasStartedBefore();
         mUpnpServiceManager = UpnpServiceManager.getSingleton(null); //won't create, so we need to be sure it has already been created before
         mUri = uri;
-        mLock = new Object();
         if (log.isDebugEnabled()) log.debug("UpnpRawLister() uri={} lastPath={}", mUri,  FileUtils.getName(mUri));
         // Get Device from its hash key that is in the Uri
         mDevice = mUpnpServiceManager.getDeviceByKey_blocking(Integer.parseInt(mUri.getHost()), 500); // NPE on subs listing
@@ -106,16 +105,14 @@ public class UpnpRawLister extends RawLister  {
         return true;
     }
 
-    public void listFiles(final Device device, final String containerId) {
+    private void listFiles(final Device device, final String containerId, final CountDownLatch done) {
         if (log.isDebugEnabled()) log.debug("listFiles {}  containerId={}", device, containerId);
         Service service = device.findService(new UDAServiceId("ContentDirectory"));
         int ready = mUpnpServiceManager.execute(new Browse(service, containerId, BrowseFlag.DIRECT_CHILDREN) {
             @Override
             public void failure(ActionInvocation arg0, UpnpResponse arg1, String arg2) {
                 log.warn("failure on {} response {}, {}", arg0, arg1, arg2);
-                synchronized (mLock) {
-                    mLock.notify();
-                }
+                done.countDown();
             }
             @Override
             public void updateStatus(Status status) {}
@@ -157,27 +154,23 @@ public class UpnpRawLister extends RawLister  {
                     }
 
                 }
-                synchronized (mLock) {
-                    mLock.notify();
-                }
+                done.countDown();
             }
         });
         if (ready == -1)
-            synchronized (mLock) {
-                mLock.notify();
-            }
+            done.countDown();
     }
 
     @Override
     public List<MetaFile2> getFileList() throws IOException, AuthenticationException, SftpException, JSchException {
         if(mDevice!=null) {
-            listFiles(mDevice, mContainerId);
-            synchronized (mLock) {
-                try {
-                    mLock.wait();
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                }
+            // Latched: the callback, or a stopped service, can signal before we wait.
+            CountDownLatch done = new CountDownLatch(1);
+            listFiles(mDevice, mContainerId, done);
+            try {
+                done.await();
+            } catch (InterruptedException e) {
+                log.warn("getFileList: interrupted", e);
             }
         }
         return mFiles;
