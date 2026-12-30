@@ -94,14 +94,20 @@ final class SiblingEpisodes {
                 + '|' + parsed.get(ShowUtils.YEAR) + '|' + parsed.get(ShowUtils.ORIGIN);
     }
 
-    /** LIKE pattern for everything below the folder of path, to be used with ESCAPE '\' */
-    static String folderPattern(String path) {
-        return path.substring(0, path.lastIndexOf('/') + 1)
-                .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+    /**
+     * @return the arguments of WHERE_IN_FOLDER: the LIKE patterns of everything below the folder
+     * of path, and of what is in its subfolders
+     */
+    static String[] folderArgs(String path) {
+        String folder = path.substring(0, path.lastIndexOf('/') + 1)
+                .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        return new String[] { folder + "%", folder + "%/%" };
     }
 
+    /** Files directly in a folder, to be used with folderArgs */
     private static final String WHERE_IN_FOLDER =
-            VideoStore.MediaColumns.DATA + " LIKE ? ESCAPE '\\'";
+            VideoStore.MediaColumns.DATA + " LIKE ? ESCAPE '\\' AND "
+            + VideoStore.MediaColumns.DATA + " NOT LIKE ? ESCAPE '\\'";
 
     /**
      * @return the show of the identified siblings of path, or null if there is none or if they
@@ -119,7 +125,7 @@ final class SiblingEpisodes {
         try (Cursor c = context.getContentResolver().query(VideoStore.Video.Media.EXTERNAL_CONTENT_URI,
                 projection,
                 VideoStore.Video.VideoColumns.SCRAPER_EPISODE_ID + ">0 AND " + WHERE_IN_FOLDER,
-                new String[] { folderPattern(path) }, null)) {
+                folderArgs(path), null)) {
             while (c != null && c.moveToNext()) {
                 String sibling = c.getString(0);
                 int onlineId = c.getInt(1);
@@ -176,7 +182,7 @@ final class SiblingEpisodes {
                 new String[] { BaseColumns._ID, VideoStore.MediaColumns.DATA },
                 VideoStore.Video.VideoColumns.ARCHOS_MEDIA_SCRAPER_ID + " IN (0,"
                         + AutoScrapeService.SCRAPER_ID_AUTO_NOT_FOUND + ") AND " + WHERE_IN_FOLDER,
-                new String[] { folderPattern(path) }, null)) {
+                folderArgs(path), null)) {
             while (c != null && c.moveToNext()) {
                 long id = c.getLong(0);
                 if (id != videoId && key.equals(seriesKey(c.getString(1)))) ids.add(id);

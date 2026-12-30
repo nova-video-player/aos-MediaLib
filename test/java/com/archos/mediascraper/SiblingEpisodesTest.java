@@ -1,5 +1,6 @@
 package com.archos.mediascraper;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
@@ -45,7 +46,8 @@ public class SiblingEpisodesTest {
     }
 
     @Test
-    public void folderPatternEscapesLikeWildcards() {
-        assertEquals("/a\\_b/100\\%/%", SiblingEpisodes.folderPattern("/a_b/100%/x.S01E01.mkv"));
+    public void folderArgsEscapeLikeWildcardsAndExcludeSubfolders() {
+        assertArrayEquals(new String[] { "/a\\_b/100\\%/%", "/a\\_b/100\\%/%/%" },
+                SiblingEpisodes.folderArgs("/a_b/100%/x.S01E01.mkv"));
     }
 }
