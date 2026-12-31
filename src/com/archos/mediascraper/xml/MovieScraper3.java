@@ -35,6 +35,7 @@ import com.archos.mediascraper.themoviedb3.CollectionInfo;
 import com.archos.mediascraper.themoviedb3.CollectionResult;
 import com.archos.mediascraper.themoviedb3.ImageConfiguration;
 import com.archos.mediascraper.themoviedb3.MovieCollection;
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.MovieId2;
 import com.archos.mediascraper.themoviedb3.MovieIdDescription2;
 import com.archos.mediascraper.themoviedb3.MovieIdResult;
@@ -60,7 +61,6 @@ import java.util.regex.Matcher;
 
 import okhttp3.Cache;
 
-import static com.archos.mediascraper.MovieTags.isCollectionAlreadyKnown;
 import static com.archos.mediascraper.themoviedb3.MovieCollectionImages.downloadCollectionImage;
 
 public class MovieScraper3 extends BaseScraper2 {
@@ -87,11 +87,12 @@ public class MovieScraper3 extends BaseScraper2 {
 
     public MovieScraper3(Context context) {
         super(context);
-        // ensure cache is initialized
-        synchronized (MovieScraper3.class) {
-            cache = ScraperCache.getCache(context);
-            apiKey = context.getString(R.string.tmdb_api_key);
-        }
+        initialize(context);
+    }
+
+    private static synchronized void initialize(Context context) {
+        cache = ScraperCache.getCache(context);
+        apiKey = context.getString(R.string.tmdb_api_key);
     }
 
     public static synchronized void reauth() {
@@ -119,6 +120,15 @@ public class MovieScraper3 extends BaseScraper2 {
     public static synchronized CollectionsService getCollectionService() {
         if (collectionService == null) reauth();
         return collectionService;
+    }
+
+    /** Saga details can be opened before the first movie scrape in this process. */
+    public static synchronized CollectionsService getCollectionService(Context context) {
+        if (apiKey == null) {
+            initialize(context);
+            reauth();
+        }
+        return getCollectionService();
     }
 
     @Override
@@ -557,22 +567,10 @@ public class MovieScraper3 extends BaseScraper2 {
         MovieTags tag = search.tag;
         tag.setFile(searchFile);
 
-        // MovieCollection poster/backdrops and information are handled in the MovieTag because it is easier
-        if (tag.getCollectionId() != -1 && ! isCollectionAlreadyKnown(tag.getCollectionId(), mContext)) { // in presence of a movie collection/saga
-            CollectionResult collectionResult = MovieCollection.getInfo(tag.getCollectionId(), language, getCollectionService());
-            if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {
-                CollectionInfo collectionInfo = collectionResult.collectionInfo;
-                if (collectionInfo.name != null) tag.setCollectionName(collectionInfo.name);
-                if (collectionInfo.description != null) tag.setCollectionDescription(collectionInfo.description);
-                if (collectionInfo.poster != null) tag.setCollectionPosterPath(collectionInfo.poster);
-                if (collectionInfo.backdrop != null) tag.setCollectionBackdropPath(collectionInfo.backdrop);
-            }
-            downloadCollectionImage(tag,
-                    ImageConfiguration.PosterSize.W342,    // large poster
-                    ImageConfiguration.PosterSize.W92,     // thumb poster
-                    ImageConfiguration.BackdropSize.W1280, // large bd
-                    ImageConfiguration.BackdropSize.W300,  // thumb bd
-                    searchFile.toString(), mContext);
+        if (tag.getCollectionId() > 0) {
+            CollectionsService collections = refreshSourceMetadata
+                    ? requestTmdb.collectionService() : getCollectionService();
+            scrapeCollection(mContext, tag, language, collections, refreshSourceMetadata);
         }
 
         // if there was no movie description in the native language get it from default
@@ -583,6 +581,30 @@ public class MovieScraper3 extends BaseScraper2 {
         tag.downloadPoster(mContext);
         tag.downloadBackdrop(mContext);
         return new ScrapeDetailResult(tag, true, null, ScrapeStatus.OKAY, null);
+    }
+
+    static void scrapeCollection(Context context, MovieTags tag, String language,
+                                 CollectionsService collections, boolean refresh) {
+        int id = tag.getCollectionId();
+        // An upgraded saga may have selected artwork but no list of alternatives yet.
+        tag.setCollectionImages(MovieCollectionImages.scrape(context, id, collections, refresh));
+        boolean known = tag.loadStoredCollectionMetadata(context);
+        if (known && !refresh) return;
+
+        CollectionResult result = MovieCollection.getInfo(id, language, collections);
+        CollectionInfo info = result.collectionInfo;
+        if (result.status == ScrapeStatus.OKAY && info != null && info.id != null && info.id == id) {
+            if (info.name != null && !info.name.trim().isEmpty()) tag.setCollectionName(info.name);
+            if (info.description != null && !info.description.trim().isEmpty()) tag.setCollectionDescription(info.description);
+            if (info.poster != null) tag.setCollectionPosterPath(info.poster);
+            if (info.backdrop != null) tag.setCollectionBackdropPath(info.backdrop);
+        }
+        // Only a new saga needs the default files. Existing selections belong to the user.
+        if (!known) {
+            downloadCollectionImage(tag, ImageConfiguration.PosterSize.W342, ImageConfiguration.PosterSize.W92,
+                    ImageConfiguration.BackdropSize.W1280, ImageConfiguration.BackdropSize.W300,
+                    tag.getFile().toString(), context);
+        }
     }
 
     @Override

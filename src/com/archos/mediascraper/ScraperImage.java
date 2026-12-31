@@ -18,9 +18,11 @@ import android.content.ContentProviderOperation;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.OperationApplicationException;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.RemoteException;
 import android.provider.BaseColumns;
 import android.util.DisplayMetrics;
 
@@ -113,13 +115,13 @@ public class ScraperImage {
         COLLECTION_POSTER(
                 ScraperStore.MovieCollections.POSTER_THUMB_URL, ScraperStore.MovieCollections.POSTER_THUMB_FILE,
                 ScraperStore.MovieCollections.POSTER_LARGE_URL, ScraperStore.MovieCollections.POSTER_LARGE_FILE,
-                null, ScraperStore.MovieCollections.URI.BASE, ScraperStore.MovieCollections.ID,
+                null, ScraperStore.MovieCollections.URI.POSTERS, ScraperStore.MovieCollections.ID,
                 ImageScaler.Type.SCALE_OUTSIDE
         ),
         COLLECTION_BACKDROP(
                 ScraperStore.MovieCollections.BACKDROP_THUMB_URL, ScraperStore.MovieCollections.BACKDROP_THUMB_FILE,
                 ScraperStore.MovieCollections.BACKDROP_LARGE_URL, ScraperStore.MovieCollections.BACKDROP_LARGE_FILE,
-                null, ScraperStore.MovieCollections.URI.BASE, ScraperStore.MovieCollections.ID,
+                null, ScraperStore.MovieCollections.URI.BACKDROPS, ScraperStore.MovieCollections.ID,
                 ImageScaler.Type.SCALE_OUTSIDE
         );
 
@@ -235,6 +237,9 @@ public class ScraperImage {
         if (insert != null)
             result = Long.parseLong(FileUtils.getName(insert));
         mId = result;
+        if (result > 0 && (mType == Type.COLLECTION_POSTER || mType == Type.COLLECTION_BACKDROP)) {
+            mRemoteId = remoteId;
+        }
         return result;
     }
 
@@ -646,6 +651,9 @@ public class ScraperImage {
         String[] selectionArgs = null;
         ContentValues updateValues = new ContentValues();
         switch (mType) {
+            case COLLECTION_POSTER:
+            case COLLECTION_BACKDROP:
+                return selectCollectionArtwork(context);
             case EPISODE_POSTER:
                 updateUri = ScraperStore.Episode.URI.BASE;
                 updateValues.put(ScraperStore.Episode.POSTER_ID, Long.valueOf(mId));
@@ -705,6 +713,33 @@ public class ScraperImage {
         }
         if (log.isDebugEnabled()) log.debug("setAsDefault: type={} updateUri={} selection={} selectionArgs={} success={}", mType, updateUri, selection, selectionArgs == null ? "null" : java.util.Arrays.toString(selectionArgs), success);
         return success;
+    }
+
+    private boolean selectCollectionArtwork(Context context) {
+        if (context == null) return false;
+        String selected = mType == Type.COLLECTION_POSTER
+                ? ScraperStore.MovieCollections.POSTER_ID : ScraperStore.MovieCollections.BACKDROP_ID;
+        ContentValues paths = toContentValues(mRemoteId);
+        paths.remove(mType.remoteIdColumn);
+        ArrayList<ContentProviderOperation> operations = new ArrayList<>();
+        // SQLite can reuse a deleted row ID while the chooser is open.
+        String key = mLargeUrl != null ? mType.largeUrlColumn : mType.largeFileColumn;
+        String value = mLargeUrl != null ? mLargeUrl : mLargeFile;
+        if (value == null) return false;
+        operations.add(ContentProviderOperation.newUpdate(mType.baseUri)
+                .withSelection("_id=? AND " + mType.remoteIdColumn + "=? AND " + key + "=?",
+                        new String[]{Long.toString(mId), Long.toString(mRemoteId), value})
+                .withValues(paths).withExpectedCount(1).build());
+        operations.add(ContentProviderOperation.newUpdate(ScraperStore.MovieCollections.URI.BASE)
+                .withSelection(ScraperStore.MovieCollections.ID + "=?", new String[]{Long.toString(mRemoteId)})
+                .withValues(paths).withValue(selected, mId).withExpectedCount(1).build());
+        try {
+            context.getContentResolver().applyBatch(ScraperStore.AUTHORITY, operations);
+            return true;
+        } catch (RemoteException | OperationApplicationException e) {
+            log.warn("Cannot select artwork for collection {}", mRemoteId, e);
+            return false;
+        }
     }
 
     public void setAsDefaultAndDownloadAsync(final Context context) {
