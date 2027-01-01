@@ -8,12 +8,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Looper;
 
 import com.archos.environment.ArchosUtils;
 import com.archos.filecorelibrary.MetaFile2;
@@ -29,9 +32,11 @@ import org.mockito.MockedStatic;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -60,6 +65,52 @@ public class NetworkScanReconciliationTest {
         resolver.delete(VideoStoreInternal.FILES_SCANNED, "_data LIKE ?", new String[]{"smb://server/%"});
         controller.destroy();
         ArchosUtils.setGlobalContext(null);
+    }
+
+    @Test
+    public void selectedFileCanBeIndexedDuringPlaybackWithoutTouchingSiblings() throws Exception {
+        Uri selected = Uri.parse("sftp://server/Movies/Film.mkv");
+        String sibling = selected + ".backup.mkv";
+        insertRow(75, sibling);
+        PlaybackScanGate gate = new PlaybackScanGate();
+        gate.playbackStarted();
+        MetaFile2 movie = movieAt(selected).get(0);
+        try (MockedStatic<MetaFileFactoryWithUpnp> factory = mockStatic(MetaFileFactoryWithUpnp.class)) {
+            factory.when(() -> MetaFileFactoryWithUpnp.getMetaFileForUrl(selected)).thenReturn(movie);
+            NetworkScannerServiceVideo.indexSingleVideo(resolver, selected);
+            long id = SingleVideoIndexer.findVideo(resolver, selected.toString());
+            assertTrue(id > 0);
+            assertTrue(SingleVideoIndexer.findVideo(resolver, sibling) > 0);
+            verify(movie, never()).getRawListerInstance();
+            assertTrue(PlaybackScanGate.isPaused());
+
+            // A paused folder may already have queued the same path for insertion.
+            ContentValues queued = new ContentValues();
+            queued.put("_data", selected.toString());
+            queued.put("media_type", 3);
+            resolver.bulkInsert(VideoStoreInternal.FILES_SCANNED, new ContentValues[]{queued});
+            assertEquals(id, SingleVideoIndexer.findVideo(resolver, selected.toString()));
+            try (Cursor c = resolver.query(VideoStoreInternal.FILES_SCANNED, new String[]{"_id"},
+                    "_data=?", new String[]{selected.toString()}, null)) {
+                assertEquals(1, c.getCount());
+            }
+        } finally {
+            gate.playbackStopped();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+            resolver.delete(VideoStoreInternal.FILES_SCANNED, "_data LIKE ?", new String[]{"sftp://server/%"});
+        }
+    }
+
+    @Test
+    public void singleVideoRequestNeverTraversesDirectory() throws Exception {
+        MetaFile2 directory = mock(MetaFile2.class);
+        when(directory.isDirectory()).thenReturn(true);
+        try (MockedStatic<MetaFileFactoryWithUpnp> factory = mockStatic(MetaFileFactoryWithUpnp.class)) {
+            factory.when(() -> MetaFileFactoryWithUpnp.getMetaFileForUrl(SOURCE)).thenReturn(directory);
+            NetworkScannerServiceVideo.indexSingleVideo(resolver, SOURCE);
+            verify(directory, never()).getRawListerInstance();
+            assertEquals(0, count(VideoStoreInternal.FILES_SCANNED));
+        }
     }
 
     @Test

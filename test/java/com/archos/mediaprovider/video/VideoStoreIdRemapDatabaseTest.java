@@ -29,6 +29,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.provider.MediaStore;
 
 import androidx.test.core.app.ApplicationProvider;
@@ -274,7 +275,7 @@ public class VideoStoreIdRemapDatabaseTest {
 
     private void stubMediaStore(Cursor cursor) {
         when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), any(Bundle.class), isNull()))
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class)))
                 .thenReturn(cursor);
     }
 

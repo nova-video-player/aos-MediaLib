@@ -1644,7 +1644,11 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                         TraktList list = (TraktList) result1.obj;
                         localList.syncStatus = VideoStore.List.SyncStatus.STATUS_OK;
                         localList.traktId = list.ids.trakt;
-                        getContentResolver().update(VideoStore.List.LIST_CONTENT_URI, localList.toContentValues(), VideoStore.List.Columns.ID +"= ?", new String[]{String.valueOf(localList.id)});
+                        if(getContentResolver().update(VideoStore.List.LIST_CONTENT_URI, localList.toContentValues(), VideoStore.List.Columns.ID +"= ?", new String[]{String.valueOf(localList.id)}) == 0){
+                            //deleted by the user in the meantime: keep track of it to delete it from trakt on next sync
+                            localList.syncStatus = VideoStore.List.SyncStatus.STATUS_DELETED;
+                            getContentResolver().insert(VideoStore.List.LIST_CONTENT_URI, localList.toContentValues());
+                        }
                     }
                 } else{
                     //was deleted
@@ -1669,7 +1673,7 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
             while(cursor.moveToNext()){
                 long traktId = cursor.getLong(traktIdCol);
                 int localId = cursor.getInt(listIdCol);
-                if(traktId>0){
+                if(traktId>0 && cursor.getInt(syncStatusCol) != VideoStore.List.SyncStatus.STATUS_DELETED){
                     Uri listUri = VideoStore.List.getListUri(localId);
                     //sync list content
                     Trakt.Result result1 = mTrakt.getListContent(0, traktId);
@@ -1710,16 +1714,20 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                         //send
                                         Trakt.Result r = mTrakt.addVideoToList(0, traktId, videoItem);
                                         if(r.status == Status.SUCCESS) {
-                                            videoItem.syncStatus = VideoStore.List.SyncStatus.STATUS_OK;
-                                            getContentResolver().update(listUri, videoItem.toContentValues(), videoItem.getDBWhereString(), videoItem.getDBWhereArgs());
+                                            videoItem.setSyncedInDb(this);
                                         }
                                         localListItems.add(videoItem);
                                     }
                                     else {
                                         videoItem.deleteFromDb(this);
                                     }
-                                }else
+                                }else {
+                                    if(videoItem.syncStatus == VideoStore.List.SyncStatus.STATUS_NOT_SYNC){
+                                        //already on trakt, nothing to send
+                                        videoItem.setSyncedInDb(this);
+                                    }
                                     localListItems.add(videoItem);
+                                }
                             }
                         }
 
@@ -1747,8 +1755,10 @@ public class TraktService extends Service implements DefaultLifecycleObserver {
                                     isIn = true;
                                     if(videoItem.syncStatus == VideoStore.List.SyncStatus.STATUS_DELETED) {
                                         //delete from trakt and DB
-                                        mTrakt.removeVideoFromList(0, traktId, onlineItem);
-                                        videoItem.deleteFromDb(this);
+                                        Trakt.Result r = mTrakt.removeVideoFromList(0, traktId, onlineItem);
+                                        // otherwise keep the deleted status to retry on next sync
+                                        if(r.status == Status.SUCCESS)
+                                            videoItem.deleteFromDb(this);
                                     }
                                     break;
                                 }

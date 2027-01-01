@@ -59,8 +59,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import jcifs.smb.NtStatus;
-import jcifs.smb.SmbException;
+import org.codelibs.jcifs.smb.impl.NtStatus;
+import org.codelibs.jcifs.smb.impl.SmbException;
 
 public class XmlDb implements Callback {
 

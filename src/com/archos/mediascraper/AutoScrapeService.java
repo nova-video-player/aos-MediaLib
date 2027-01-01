@@ -53,6 +53,7 @@ import com.archos.mediaprovider.DeleteFileCallback;
 import com.archos.environment.ArchosUtils;
 import com.archos.environment.NetworkState;
 import com.archos.mediaprovider.video.LoaderUtils;
+import com.archos.mediaprovider.video.PlaybackScanGate;
 import com.archos.mediaprovider.video.VideoStore;
 import com.archos.mediaprovider.video.VideoProvider;
 import com.archos.mediaprovider.video.WrapperChannelManager;
@@ -213,7 +214,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
     }
 
     private static void clearPostScanPendingIfNoWorker(Context context) {
-        if (sScrapeWorker.get() == null) {
+        if (sScrapeWorker.get() == null && LoaderUtils.mPostScanScrapePending) {
             LoaderUtils.clearPostScanScrapePending(context);
         }
     }
@@ -762,6 +763,12 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
         return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(AutoScrapeService.KEY_ENABLE_AUTO_SCRAP, true);
     }
 
+    // A first scan can run before either settings UI has persisted any defaults.
+    static boolean shouldScrapeFromDatabase(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(KEY_SCRAPE_FROM_DB,
+                context.getResources().getBoolean(R.bool.scrape_from_database_default));
+    }
+
     public class AutoScraperBinder extends Binder {
         public AutoScrapeService getService(){
             return AutoScrapeService.this;
@@ -788,13 +795,14 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                     boolean savedMetadata = false;
                     try {
                         if (log.isDebugEnabled()) log.debug("startScraping: thread starting");
+                        if (!PlaybackScanGate.awaitIdle()) return;
                         nb.setContentTitle(getString(R.string.scraping_in_progress));
 
                         //Global Scrape in Progress, so the browser can skip thumbs in scrape and not waste space in storage
                         LoaderUtils.setScrapeInProgress(true);
 
                         //Init vars we need for the scrape.
-                        boolean shouldScrapeFromDB = PreferenceManager.getDefaultSharedPreferences(AutoScrapeService.this).getBoolean(AutoScrapeService.KEY_SCRAPE_FROM_DB,true);
+                        boolean shouldScrapeFromDB = shouldScrapeFromDatabase(AutoScrapeService.this);
                         NfoWriter.ExportContext exportContext = null;
                         if (NfoWriter.isNfoAutoExportEnabled(AutoScrapeService.this))
                             exportContext = new NfoWriter.ExportContext();
@@ -875,11 +883,17 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             boolean hasMoreRows = true;
                             while (hasMoreRows && isEnable(AutoScrapeService.this) && (isForeground || isForceAfterNetworkScan) && !Thread.currentThread().isInterrupted()) {
                                 if (cursor != null) cursor.close();
+                                if (!PlaybackScanGate.awaitIdle()) return;
                                 cursor = getFileListCursorAfterId(cursorStatusParam, lastSeenId, WINDOW_SIZE);
                                 hasMoreRows = false;
 
                             while (isEnable(AutoScrapeService.this) && (isForeground || isForceAfterNetworkScan) && !Thread.currentThread().isInterrupted()) {
                                 try {
+                                    // Reopen after lastSeenId instead of pinning a cursor during a movie.
+                                    if (PlaybackScanGate.isPaused()) {
+                                        hasMoreRows = true;
+                                        break;
+                                    }
                                     if (!cursor.moveToNext()) break;
                                 } catch (SQLiteBlobTooBigException e) {
                                     // Break out of this batch and skip the problematic row.
@@ -1217,8 +1231,12 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                             sRescanOnlyNotFound = false;
                             //Global Scrape in Progress, so the browser can skip thumbs in scrape and not waste space in storage
                             LoaderUtils.setScrapeInProgress(false);
+                            boolean wasBulk = LoaderUtils.mBulkScrapeInProgress;
                             LoaderUtils.setBulkScrapeInProgress(false);
-                            LoaderUtils.clearPostScanScrapePending(AutoScrapeService.this);
+                            // An empty retry after an unchanged import has nothing to invalidate.
+                            if (wasBulk || savedMetadata || LoaderUtils.mPostScanScrapePending) {
+                                LoaderUtils.clearPostScanScrapePending(AutoScrapeService.this);
+                            }
 
                             // Earlier saves still need a sync if a later round is empty or interrupted.
                             if (savedMetadata) {

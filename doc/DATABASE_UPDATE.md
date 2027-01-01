@@ -31,7 +31,7 @@ There are two version constants in `VideoOpenHelper`:
 
 ```java
 private static final int DATABASE_CREATE_VERSION = 36; // the frozen base schema
-private static final int DATABASE_VERSION        = 59; // the current schema
+private static final int DATABASE_VERSION        = 67; // the current schema
 ```
 
 `onCreate()` builds the **frozen version-36 base schema** and then immediately
@@ -288,7 +288,7 @@ Existing coverage you must keep green:
 
 - `testFreshCreateCurrentSchema` — create at current version, assert
   `PRAGMA integrity_check = ok` and `writable_schema = 0`.
-- `testUpgradeFromEverySupportedVersion` — for every base 36 → 54, create at that
+- `testUpgradeFromEverySupportedVersion` — for every base 36 → 66, create at that
   version then upgrade to current; assert integrity, expected triggers,
   `writable_schema = 0`.
 - `testCreateAtVersion50StopsBeforeV51` — proves `mTargetVersion` gating works
@@ -364,6 +364,19 @@ Confirm `logcat` shows no `already exists`, `malformed database schema`,
 `no such table`, transaction, or corruption messages. Verify that the app opens,
 existing library data remains, queries through `video` work, and scanning can
 write new rows. Record `SELECT sqlite_version()` for the tested device.
+
+For an isolated platform SQLite check, run this from `Video/` with a test device connected.
+
+```bash
+./gradlew :MediaLib:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.archos.mediaprovider.video.DatabaseMigrationDeviceTest
+```
+
+The test compares a fresh database with an upgraded, populated v65 database
+inside the MediaLib test package. The optional field test expects a consistent
+copy of a v65 library at `databases/migration-field-copy.db` in that package.
+Include the matching WAL if it contains uncheckpointed changes. The test
+deletes the copy on completion. Keep the original fixture elsewhere.
 
 ## 7. Backward compatibility — non-negotiable
 
@@ -463,7 +476,62 @@ or last air date counts as a base-info change so a rescrape records that a
 series ended. The columns are not exposed by the `video` view; details screens
 read them through `TagsFactory.buildShowTags()`.
 
-## 11. Pre-commit checklist
+## 11. Version 66: saga artwork
+
+Version 66 adds `movie_collection_posters` and `movie_collection_backdrops`
+to `media.db`. Each image belongs to one `movie_collection.m_coll_id`.
+The URL and file uniqueness constraints on these tables include the owner.
+The upgrade rebuilds `movie_collection` in v65 column order, replacing
+global file uniqueness with ordinary indexes. Two sagas can therefore
+select the same file independently. The indexes support the import
+service's shared-file protection checks. The step restores the sort
+index, the v61 cleanup triggers and the v64 video view after the rebuild.
+
+The upgrade copies each existing poster and backdrop into its own row,
+including partial entries with only a local path, URL or thumbnail. It sets
+`m_coll_poster_id` and `m_coll_backdrop_id` to the corresponding rows. An
+absent image leaves its ID NULL. The existing `m_coll_po_*` and `m_coll_bd_*`
+columns remain available to legacy readers. Selection updates the artwork
+row and these columns together through the provider.
+
+`m_coll_images_loaded` starts at zero. Only a successful complete
+[artwork lookup](SCRAPE.md#saga-posters-and-backdrops) sets it to one.
+The upgrade performs no network access. Removing the last movie deletes
+its collection through the v61 triggers. Foreign keys then cascade to the
+artwork rows, whose delete triggers queue the files for normal cleanup.
+
+An in-place upgrade from v65 preserves existing selections. Library backup
+import separately requires a matching database version. Export a new backup
+after upgrading before restoring to another installation at the same schema version.
+
+## 12. Version 67 library indexes
+
+Classic and dev/newUI both target v67. Switching between builds that use this
+schema preserves the library. Opening it with a pre-alignment v65 build
+triggers the destructive downgrade path described in section 1.
+
+Version 67 adds four indexes to `media.db`. The modern TV grids and their
+category lists share them. No table, view or trigger is rebuilt.
+
+| Index | Queries it supports |
+| --- | --- |
+| `idx_movie_grid` | All Movies, animation movies, year, rating, initial, genre and selected movie IDs |
+| `idx_movie_saga_grid` | Grouping movies by collection, including animation sagas |
+| `idx_episode_grid` | Series eligibility, season and episode counts, and weekly air dates |
+| `idx_files_grid` | File visibility, watched state and latest addition date for those aggregates |
+
+Before building the indexes the upgrade reconciles `cover_movie` and
+`backdrop_movie` with the selected image IDs. Different copies of a film
+can share an image. If no selected file exists the legacy path is preserved.
+Keep paths and IDs together when changing artwork. The grids read the paths
+directly and look up a selected image only when the path is missing.
+
+The queries use `INDEXED BY` to avoid reading large metadata rows via
+single-column indexes. Keep the saga index unrestricted. SQLite 3.8.6 can
+reject a forced partial index even when the query includes the predicate.
+Test the indexed and unhinted queries together when changing these indexes.
+
+## 13. Pre-commit checklist
 
 - [ ] New step gated `if (oldVersion < N && newVersion >= N)`.
 - [ ] No released migration's intended result was changed; any compatibility

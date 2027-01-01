@@ -38,6 +38,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
+import android.os.OperationCanceledException;
 import android.os.Process;
 import android.provider.BaseColumns;
 import android.provider.MediaStore;
@@ -82,6 +83,9 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     private static final int MESSAGE_HIDE_VOLUME = 6;
     private static final int MESSAGE_VOLUME_MOUNTED = 7;
 
+    private static final long[] RETRY_DELAYS_MS = {5_000, 15_000, 60_000};
+    private static final Object RETRY_TOKEN = new Object();
+
     // handler.arg1 contains startId or this
     private static final int DONT_KILL_SELF = -1;
 
@@ -91,7 +95,12 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     protected Handler mHandler;
     private HandlerThread mHandlerThread;
     private volatile boolean mCleanupCalled = false;
+    // Includes the delay before dispatch. A stopped service loses its Handler queue.
+    private boolean mFullImportPending; // guarded by this
+    private boolean mIncrementalWritesStarted; // guarded by this
+    private int mRetryCount; // guarded by this
     private VideoStoreImportImpl mImporter;
+    private static VobHandler sImportVobHandler;
     private ContentObserver mContentObserver;
     private boolean mNeedToInitScraper = false;
 
@@ -235,11 +244,6 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         if (log.isDebugEnabled()) log.debug("onDestroy - ImportState after: {}", ImportState.VIDEO.getState());
     }
 
-    /** whether it's ok do do an import now, will mark db dirty if not */
-    protected static boolean importOk() {
-        return ! ImportState.VIDEO.isDirty();
-    }
-
     @SuppressWarnings("deprecation") // ACTION_MEDIA_SCANNER_SCAN_FILE reused as internal IPC action string
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -251,11 +255,11 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             // A dirty database and Android 9 or earlier always require a full import.
             boolean initial = !sActive;
             boolean full = initial || ImportState.VIDEO.isDirty() || Build.VERSION.SDK_INT <= Build.VERSION_CODES.P;
-            int what = full ? MESSAGE_IMPORT_FULL : MESSAGE_IMPORT_INCR;
             sActive = true;
             ImportState.VIDEO.setState(initial ? State.INITIAL_IMPORT : State.REGULAR_IMPORT);
             mNeedToInitScraper = true;
-            scheduleImport(mHandler, what, DONT_KILL_SELF, 0);
+            if (full) scheduleFullImport(DONT_KILL_SELF, 0);
+            else scheduleImport(MESSAGE_IMPORT_INCR, DONT_KILL_SELF, 0);
         } else {
             // forward startId to handler thread
             // /!\ if an action is added CHECK in startIfHandles if action is listed /!\
@@ -266,15 +270,14 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_MEDIA_SCANNER_FINISHED" + intent.getData());
                 // happens rarely, on boot and when inserting / ejecting sd cards
                 removeAllMessages(mHandler);
-                Message m = mHandler.obtainMessage(MESSAGE_IMPORT_FULL, startId, flags);
-                mHandler.sendMessageDelayed(m, 1000);
+                scheduleFullImport(startId, flags);
                 mNeedToInitScraper = true;
                 if (log.isTraceEnabled()) log.trace("onStartCommand: ImportState.VIDEO.setAndroidScanning(false)");
                 ImportState.VIDEO.setAndroidScanning(false);
             } else if (Intent.ACTION_MEDIA_SCANNER_STARTED.equals(action)) {
                 if (log.isDebugEnabled()) log.debug("ACTION_MEDIA_SCANNER_STARTED {}", intent.getData());
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_MEDIA_SCANNER_STARTED " + intent.getData());
-                pauseCleanImportsForAndroidScan(mHandler);
+                pauseCleanImportsForAndroidScan();
             } else if (ArchosMediaIntent.ACTION_VIDEO_SCANNER_METADATA_UPDATE.equals(action)) {
                 if (log.isDebugEnabled()) log.debug("onStartCommand: ACTION_VIDEO_SCANNER_METADATA_UPDATE {}", intent.getData());
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_MEDIA_SCANNER_STARTED " + intent.getData());
@@ -295,7 +298,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             } else if (ArchosMediaIntent.ACTION_VIDEO_SCANNER_IMPORT_INCR.equals(action)) {
                 if (log.isDebugEnabled()) log.debug("onStartCommand: ACTION_VIDEO_SCANNER_IMPORT_INCR {}", intent.getData());
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_VIDEO_SCANNER_IMPORT_INCR " + intent.getData());
-                scheduleImport(mHandler, MESSAGE_IMPORT_INCR, startId, flags);
+                scheduleImport(MESSAGE_IMPORT_INCR, startId, flags);
             } else if (Intent.ACTION_MEDIA_SCANNER_SCAN_FILE.equals(action)) {
                 if (log.isDebugEnabled()) log.debug("onStartCommand: ACTION_MEDIA_SCANNER_SCAN_FILE {}", intent.getData());
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.onStartCommand", "ACTION_MEDIA_SCANNER_SCAN_FILE " + intent.getData());
@@ -396,24 +399,19 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 }
                 break;
             case MESSAGE_IMPORT_INCR:
-                // Incremental import: runs while user may be active (bookmarks, watched state).
-                // Do not throttle notifications so user-visible updates remain responsive.
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_INCR");
-                doImport(false);
-                if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
-                break;
             case MESSAGE_IMPORT_FULL:
-                // Full import: long-running bulk write (startup or new storage). Throttle
-                // notifications to avoid flooding UI CursorLoaders with SQLite interrupted errors.
-                if (log.isDebugEnabled()) log.debug("handleMessage: MESSAGE_IMPORT_FULL");
-                VideoProvider.setImportInProgress(true);
+                // A queued incremental request can outlive a failed full scan.
+                boolean fullMode = msg.what == MESSAGE_IMPORT_FULL || ImportState.VIDEO.isDirty();
+                VideoProvider.ImportNotifications notifications = VideoProvider.beginImport(fullMode);
+                boolean completed = false;
                 try {
-                    doImport(true);
+                    completed = doImport(fullMode, notifications);
                 } finally {
-                    VideoProvider.setImportInProgress(false);
-                    // Unconditional refresh: covers both normal completion and partial writes
-                    // if doImport() throws after DB mutations have already occurred.
-                    getContentResolver().notifyChange(VideoStore.ALL_CONTENT_URI, null);
+                    VideoProvider.endImport();
+                    // A failed import may have committed partial writes before the exception.
+                    if (fullMode && (notifications.changed || !completed)) {
+                        getContentResolver().notifyChange(VideoStore.ALL_CONTENT_URI, null);
+                    }
                 }
                 if (!mCleanupCalled) mHandler.obtainMessage(MESSAGE_KILL, DONT_KILL_SELF, msg.arg2).sendToTarget();
                 break;
@@ -451,34 +449,51 @@ public class VideoStoreImportService extends Service implements Handler.Callback
     }
 
     /** starts import, fullMode decides which import implementation is used */
-    private void doImport(boolean fullMode) {
+    private boolean doImport(boolean fullMode, VideoProvider.ImportNotifications notifications) {
         if (log.isDebugEnabled()) log.debug("doImport: fullMode={}, notificationId={}", fullMode, NOTIFICATION_ID);
         if (! canReadExternalStorage(this)) {
             if (log.isDebugEnabled()) log.debug("doImport: no read permission : stop import");
-            return;
+            return false;
         } else
             if (log.isDebugEnabled()) log.debug("doImport: read permission : continue import");
-        if (mCleanupCalled || !isForeground) {
-            if (log.isDebugEnabled()) log.debug("doImport: import request ignored due to device shutdown.");
-            return;
+        synchronized (this) {
+            if (mCleanupCalled || !isForeground) return false;
+            if (fullMode) mFullImportPending = true;
         }
         long start = System.currentTimeMillis();
-        if (fullMode)
-            mImporter.doFullImport();
-        else
-            mImporter.doIncrementalImport();
+        try {
+            if (fullMode)
+                mImporter.doFullImport();
+            else
+                mImporter.doIncrementalImport(this::beginIncrementalWrites);
+        } catch (VideoStoreImportImpl.IncompleteImportException | OperationCanceledException e) {
+            synchronized (this) {
+                if (mCleanupCalled) return false;
+                ImportState.VIDEO.setDirty(true);
+                scheduleRetry(false);
+            }
+            log.warn("Incomplete video import, full scan required", e);
+            return false;
+        }
         long end = System.currentTimeMillis();
         if (log.isDebugEnabled()) log.debug("doImport took:{}ms full:{}", (end - start), fullMode);
         // A stopped worker must not clear a pending remount or start automatic scraping.
-        if (mCleanupCalled) return;
+        if (mCleanupCalled) return false;
         // perform no longer possible delete_file and vob_insert db callbacks after incr or full import
         // this will also flush delete_files and vob_insert buffer tables
-        processDeleteFileAndVobCallback();
-        if (mCleanupCalled) return;
-        ImportState.VIDEO.setDirty(false);
-        if (log.isDebugEnabled()) log.debug("doImport: not dirty anymore");
+        if (!mImporter.awaitScan()) return false;
+        processDeleteFileAndVobCallback(notifications.changed);
+        synchronized (this) {
+            if (mCleanupCalled) return false;
+            mIncrementalWritesStarted = false;
+            mRetryCount = 0;
+            if (fullMode && !mHandler.hasMessages(MESSAGE_IMPORT_FULL)) {
+                mFullImportPending = false;
+                ImportState.VIDEO.setDirty(false);
+            }
+        }
         boolean autoScrapeEnabled = com.archos.mediascraper.AutoScrapeService.isEnable(this);
-        if (autoScrapeEnabled) LoaderUtils.setPostScanScrapePending(true);
+        if (autoScrapeEnabled && notifications.changed) LoaderUtils.setPostScanScrapePending(true);
         // notify all that we have new stuff
         Intent intent = new Intent(ArchosMediaIntent.ACTION_VIDEO_SCANNER_SCAN_FINISHED, null);
         intent.setPackage(ArchosUtils.getGlobalContext().getPackageName());
@@ -490,34 +505,51 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             if (log.isDebugEnabled()) log.debug("doImport: starting AutoScrapeService after scan completion");
             com.archos.mediascraper.AutoScrapeService.startService(this);
         }
-        if (!fullMode) LoaderUtils.notifyCategoryRowsIfReady(this);
+        if (!fullMode && notifications.changed) LoaderUtils.notifyCategoryRowsIfReady(this);
+        return true;
     }
 
-    private void processDeleteFileAndVobCallback() {
-        Cursor c = null;
-        VobHandler mVobHandler;
-        mVobHandler = new VobHandler(this);
-        VobUpdateCallback vobCb = new VobUpdateCallback(mVobHandler);
+    void processDeleteFileAndVobCallback(boolean changed) {
         SQLiteDatabase db = VideoDb.get(this);
-        DeleteFileCallback delCb = new DeleteFileCallback();
-        String[] DeleteFileCallbackArgs = null;
-        String[] VobUpdateCallbackArgs = null;
-        int cCount = 0;
-
         try {
-            // tidy up the accumulated actor director writer studio genre piled up in v_.*_deletable tables in one shot during deletes
-            // it has been moved from scraperTables triggers here to gain in efficiency
-            db.execSQL("delete from actor where _id in (select _id from v_actor_deletable)");
+            // Previous or remote deletes can leave work even on an empty local import.
+            boolean deletes = DatabaseUtils.longForQuery(db,
+                    "SELECT EXISTS(SELECT 1 FROM delete_files)", null) != 0;
+            if (changed || deletes) pruneOrphanMetadata(db);
+            // Pruning can itself enqueue artwork. Never drain without protecting live files.
+            if (deletes || (changed && DatabaseUtils.longForQuery(db,
+                    "SELECT EXISTS(SELECT 1 FROM delete_files)", null) != 0)) {
+                processQueuedDeletes(db);
+            }
+            if (DatabaseUtils.longForQuery(db, "SELECT EXISTS(SELECT 1 FROM vob_insert)", null) != 0) {
+                processVobInserts(db);
+            }
+        } catch (SQLException | IllegalStateException e) {
+            log.error("Unable to process import queues", e);
+        }
+    }
+
+    static void pruneOrphanMetadata(SQLiteDatabase db) {
+        try {
+            // Stop at the first credit in each actor index. Joining all three credit
+            // tables first multiplies the rows for actors with many roles.
+            db.execSQL("DELETE FROM actor WHERE NOT EXISTS (SELECT 1 FROM plays_movie WHERE actor_plays=actor._id)"
+                    + " AND NOT EXISTS (SELECT 1 FROM plays_show WHERE actor_plays=actor._id)"
+                    + " AND NOT EXISTS (SELECT 1 FROM guests WHERE actor_guests=actor._id)");
             db.execSQL("delete from director where _id in (select _id from v_director_deletable)");
             db.execSQL("delete from writer where _id in (select _id from v_writer_deletable)");
             db.execSQL("delete from studio where _id in (select _id from v_studio_deletable)");
             db.execSQL("delete from genre where _id in (select _id from v_genre_deletable)");
         } catch (SQLException | IllegalStateException e) {
             log.error("processDeleteFileAndVobCallback: SQLException or IllegalStateException",e);
-        } finally {
-            if (c != null) c.close();
         }
+    }
 
+    private void processQueuedDeletes(SQLiteDatabase db) {
+        Cursor c = null;
+        DeleteFileCallback delCb = new DeleteFileCallback();
+        String[] DeleteFileCallbackArgs;
+        int cCount;
         // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
         // note that the db is being modified during import
         // The goal here is to remove from delete_files table all files that are still referenced in the database
@@ -533,6 +565,8 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                     "movie_backdrops:m_bd_large_file", "movie_backdrops:m_bd_thumb_file",
                     "show_posters:s_po_large_file", "show_posters:s_po_thumb_file",
                     "show_backdrops:s_bd_large_file", "show_backdrops:s_bd_thumb_file",
+                    "movie_collection_posters:m_coll_po_large_file", "movie_collection_posters:m_coll_po_thumb_file",
+                    "movie_collection_backdrops:m_coll_bd_large_file", "movie_collection_backdrops:m_coll_bd_thumb_file",
                     "movie_collection:m_coll_po_large_file", "movie_collection:m_coll_bd_large_file",
                     "movie_collection:m_coll_po_thumb_file", "movie_collection:m_coll_bd_thumb_file"
             };
@@ -585,7 +619,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
             // note: seems that the delete is performed not as a table trigger anymore but elsewhere
             // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
             // note that the db is being modified during import
-            while (isForeground) {
+            while (isForeground && mImporter.awaitScan()) {
                 try {
                     int deletedFromBatch = 0;
                     c = db.rawQuery("SELECT * FROM delete_files ORDER BY " + BaseColumns._ID + " ASC LIMIT " + WINDOW_SIZE, null);
@@ -640,35 +674,41 @@ public class VideoStoreImportService extends Service implements Handler.Callback
                 ImportState.VIDEO.setState(ImportState.State.IDLE);
             }
         }
+    }
+
+    // VobHandler owns a thread and delivers delayed work after the import service stops.
+    private static synchronized VobHandler importVobHandler(Context context) {
+        if (sImportVobHandler == null) sImportVobHandler = new VobHandler(context.getApplicationContext());
+        return sImportVobHandler;
+    }
+
+    private void processVobInserts(SQLiteDatabase db) {
+        Cursor c = null;
+        VobUpdateCallback vobCb = new VobUpdateCallback(importVobHandler(this));
 
         // break down the scan in batch of WINDOW_SIZE in order to avoid SQLiteBlobTooBigException: Row too big to fit into CursorWindow crash
         // note that the db is being modified during import
-        while (isForeground) {
+        while (isForeground && mImporter.awaitScan()) {
             try {
                 c = db.rawQuery("SELECT * FROM vob_insert ORDER BY " + BaseColumns._ID + " ASC LIMIT " + WINDOW_SIZE, null);
-                cCount = c.getCount();
-                if (log.isDebugEnabled()) log.debug("processDeleteFileAndVobCallback: delete_files new batch fetching window={} -> cursor has size {}", WINDOW_SIZE, cCount);
+                int cCount = c.getCount();
+                if (log.isDebugEnabled()) log.debug("processDeleteFileAndVobCallback: vob_insert new batch fetching window={} -> cursor has size {}", WINDOW_SIZE, cCount);
                 // TOFIX crashes with CursorWindowAllocationException when doing getCount() though rawQuery is paginated catch it via RuntimeException
                 if (cCount == 0) {
                     if (log.isDebugEnabled()) log.debug("processDeleteFileAndVobCallback: vob_insert no more data");
                     break; // break out if no more data
                 }
+                int removed = 0;
                 while (c.moveToNext() && isForeground) {
                     long id = c.getLong(0);
                     String path = c.getString(1);
                     if (log.isTraceEnabled()) log.trace("processDeleteFileAndVobCallback: vob_insert {} path {}", id, path);
-                    VobUpdateCallbackArgs = new String[] {path};
-                    vobCb.callback(VobUpdateCallbackArgs);
-                    // purge the db: delete row even if file delete callback fails (file deletion could be handled elsewhere
-                    try {
-                        if (path == null)
-                            db.execSQL("DELETE FROM delete_files WHERE _id=" + String.valueOf(id));
-                        else
-                            db.execSQL("DELETE FROM vob_insert WHERE _id=" + String.valueOf(id) + " AND name='" + path + "'");
-                    } catch (SQLException sqlE) {
-                        log.error("processDeleteFileAndVobCallback: SQLException", sqlE);
-                    }
+                    vobCb.callback(new String[] {path});
+                    removed += path == null
+                            ? db.delete("vob_insert", "_id=? AND name IS NULL", new String[]{String.valueOf(id)})
+                            : db.delete("vob_insert", "_id=? AND name=?", new String[]{String.valueOf(id), path});
                 }
+                if (removed == 0) break;
             } catch (RuntimeException e) {
                 ArchosUtils.addBreadcrumb(SentryLevel.INFO, "VideoStoreImportService.processDeleteFileAndVobCallback", "crash " + e.getMessage());
                 log.error("processDeleteFileAndVobCallback: SQLException or IllegalStateException",e);
@@ -702,28 +742,64 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
         // A remounted disk can contain older MediaStore IDs than the incremental
         // watermark. Keep the full refresh and queue it once for a burst of mounts.
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) ImportState.VIDEO.setDirty(true);
-        scheduleImport(mHandler, MESSAGE_IMPORT_FULL, DONT_KILL_SELF, storageId);
+        synchronized (this) {
+            if (mCleanupCalled) return;
+            // A newly mounted drive may still be spinning up when the first query runs.
+            mRetryCount = 0;
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) ImportState.VIDEO.setDirty(true);
+            scheduleFullImport(DONT_KILL_SELF, storageId);
+        }
+    }
+
+    // Remaps and partial inserts can advance max(_id) past rows still waiting to be copied.
+    // Serialize this transition with cleanup so a stopped worker cannot start writing.
+    private synchronized void beginIncrementalWrites() {
+        if (mCleanupCalled) throw new OperationCanceledException();
+        mIncrementalWritesStarted = true;
+    }
+
+    private synchronized void scheduleFullImport(int startId, int arg) {
+        if (mCleanupCalled) return;
+        mFullImportPending = true;
+        // A mount, permission grant or scanner-finished event can bring a retry forward.
+        mHandler.removeMessages(MESSAGE_IMPORT_FULL, RETRY_TOKEN);
+        scheduleImport(MESSAGE_IMPORT_FULL, startId, arg);
+    }
+
+    // Called with the service lock held. A queued incremental would now bypass the delay.
+    private void scheduleRetry(boolean mediaStoreChanged) {
+        mHandler.removeMessages(MESSAGE_IMPORT_INCR);
+        if (mHandler.hasMessages(MESSAGE_IMPORT_FULL)) return;
+        long delayMs;
+        if (mRetryCount < RETRY_DELAYS_MS.length) {
+            delayMs = RETRY_DELAYS_MS[mRetryCount++];
+        } else if (mediaStoreChanged) {
+            // After the cap, coalesce new changes without restarting automatic retries.
+            delayMs = RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+        } else {
+            return;
+        }
+        ImportState.VIDEO.setAndroidScanning(false);
+        Message retry = mHandler.obtainMessage(MESSAGE_IMPORT_FULL, DONT_KILL_SELF, 0, RETRY_TOKEN);
+        mHandler.sendMessageDelayed(retry, delayMs);
+        log.info("Retrying full video import in {} ms", delayMs);
     }
 
     // Foreground commands arrive on the main thread, mount and MediaStore changes on the worker.
-    // A full remount refresh also covers any incremental requests received before it runs.
-    private static synchronized void scheduleImport(Handler handler, int what, int startId, int arg) {
-        // A dirty full import owns progress even if Android never reports scanner-finished.
+    private synchronized void scheduleImport(int what, int startId, int arg) {
+        if (mCleanupCalled || mHandler.hasMessages(MESSAGE_IMPORT_FULL)) return;
         if (what == MESSAGE_IMPORT_FULL && ImportState.VIDEO.isDirty()) {
             ImportState.VIDEO.setAndroidScanning(false);
         }
-        handler.removeMessages(MESSAGE_KILL);
-        handler.removeMessages(MESSAGE_IMPORT_INCR);
-        if (!handler.hasMessages(MESSAGE_IMPORT_FULL)) {
-            handler.sendMessageDelayed(handler.obtainMessage(what, startId, arg), 1000);
-        }
+        mHandler.removeMessages(MESSAGE_KILL);
+        mHandler.removeMessages(MESSAGE_IMPORT_INCR);
+        mHandler.sendMessageDelayed(mHandler.obtainMessage(what, startId, arg), 1000);
     }
 
-    private static synchronized void pauseCleanImportsForAndroidScan(Handler handler) {
+    private synchronized void pauseCleanImportsForAndroidScan() {
         // A scanner-start racing a USB mount must leave the required full import queued.
         if (ImportState.VIDEO.isDirty()) return;
-        removeAllMessages(handler);
+        removeAllMessages(mHandler);
         ImportState.VIDEO.setAndroidScanning(true);
     }
 
@@ -739,23 +815,17 @@ public class VideoStoreImportService extends Service implements Handler.Callback
         handler.removeMessages(MESSAGE_IMPORT_INCR);
     }
 
-    /** ContentObserver that triggers import when data changed. */
-    private static class ContentChangeObserver extends ContentObserver {
-        private final Handler mHandler;
-        public ContentChangeObserver(Handler handler) {
+    private final class ContentChangeObserver extends ContentObserver {
+        ContentChangeObserver(Handler handler) {
             super(handler);
-            mHandler = handler;
         }
+
         @Override
         public void onChange(boolean selfChange) {
-            if (log.isDebugEnabled()) log.debug("onChange");
-            // to avoid sending message to dead thread because mHandlerThread is no more, need to relaunch the service so that it is recreated in onCreate
-            // happens really often
-            if (importOk() && mHandler != null) {
-                if (log.isDebugEnabled()) log.debug("onChange: triggering VIDEO_SCANNER_IMPORT_INCR");
-                scheduleImport(mHandler, MESSAGE_IMPORT_INCR, DONT_KILL_SELF, 0);
-            } else {
-                if (log.isDebugEnabled()) log.debug("onChange: NOT triggering import - importOk={}, mHandler is {}", importOk(), (mHandler == null ? "null" : "not null"));
+            synchronized (VideoStoreImportService.this) {
+                if (mCleanupCalled) return;
+                if (ImportState.VIDEO.isDirty()) scheduleRetry(true);
+                else scheduleImport(MESSAGE_IMPORT_INCR, DONT_KILL_SELF, 0);
             }
         }
     }
@@ -790,7 +860,12 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
     private void cleanup() {
         if (log.isDebugEnabled()) log.debug("cleanup");
-        mCleanupCalled = true;
+        synchronized (this) {
+            if (mCleanupCalled) return;
+            mCleanupCalled = true;
+            if (mFullImportPending || mIncrementalWritesStarted) ImportState.VIDEO.setDirty(true);
+            mHandler.removeMessages(MESSAGE_IMPORT_FULL, RETRY_TOKEN);
+        }
         if (mImporter != null) mImporter.interruptImport();
 
         // Remove lifecycle observer to prevent callbacks to destroyed service
@@ -803,6 +878,7 @@ public class VideoStoreImportService extends Service implements Handler.Callback
 
         // Stop the handler thread
         if (mHandlerThread != null) {
+            if (log.isDebugEnabled()) log.debug("Stopping ImportWorker tid={}", mHandlerThread.getThreadId());
             mHandlerThread.quit();
             mHandlerThread = null;
         }

@@ -15,6 +15,7 @@
 package com.archos.mediaprovider.video;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -33,6 +34,7 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.provider.MediaStore;
 
 import org.junit.Rule;
@@ -91,16 +93,16 @@ public class VideoStoreImportReconciliationTest {
         MatrixCursor imported = importedCursor(43L, PRIMARY + "/Movies/Missing.mkv");
         MatrixCursor media = new MatrixCursor(MEDIA_COLUMNS);
         stubQueries(resolver, imported, media);
-        when(resolver.delete(eq(VideoStoreInternal.FILES_IMPORT), eq("_id=?"),
-                any(String[].class))).thenReturn(1);
+        when(resolver.delete(eq(VideoStoreInternal.FILES_IMPORT), eq("_id IN (?)"),
+                eq(new String[]{"43"}))).thenReturn(1);
 
         VideoStoreImportImpl.LocalReconciliationResult result =
                 VideoStoreImportImpl.reconcilePrimaryStorageRows(resolver, PRIMARY);
 
         assertEquals(0, result.updated);
         assertEquals(1, result.removed);
-        verify(resolver).delete(eq(VideoStoreInternal.FILES_IMPORT), eq("_id=?"),
-                any(String[].class));
+        verify(resolver).delete(eq(VideoStoreInternal.FILES_IMPORT), eq("_id IN (?)"),
+                eq(new String[]{"43"}));
         verify(resolver, never()).applyBatch(anyString(), any());
     }
 
@@ -195,7 +197,7 @@ public class VideoStoreImportReconciliationTest {
                     return cursor;
         });
         when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), any(Bundle.class), isNull()))
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class)))
                 .thenAnswer(invocation -> {
                     String prefix = invocation.<Bundle>getArgument(2)
                             .getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS)[0];
@@ -216,7 +218,7 @@ public class VideoStoreImportReconciliationTest {
         verify(resolver, times(2)).query(eq(VideoStoreInternal.FILES_IMPORT),
                 any(String[].class), any(Bundle.class), isNull());
         verify(resolver, times(2)).query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), any(Bundle.class), isNull());
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class));
         verify(resolver).applyBatch(eq(VideoStore.AUTHORITY), any());
     }
 
@@ -256,7 +258,7 @@ public class VideoStoreImportReconciliationTest {
                     return cursor;
                 });
         when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), any(Bundle.class), isNull()))
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class)))
                 .thenAnswer(invocation -> {
                     Bundle queryArgs = invocation.getArgument(2);
                     String[] selectionArgs = queryArgs.getStringArray(
@@ -308,9 +310,36 @@ public class VideoStoreImportReconciliationTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Bundle> mediaStoreQueryArgs = ArgumentCaptor.forClass(Bundle.class);
         verify(resolver, times(2)).query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), mediaStoreQueryArgs.capture(), isNull());
+                any(String[].class), mediaStoreQueryArgs.capture(), any(CancellationSignal.class));
         assertEquals("2500", mediaStoreQueryArgs.getAllValues().get(1)
                 .getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS)[1]);
+    }
+
+    @Test
+    public void cancelledMediaStorePageCannotRemoveMissingFiles() throws Exception {
+        ContentResolver resolver = mock(ContentResolver.class);
+        MatrixCursor imported = importedCursor(42L, PRIMARY + "/Movies/Movie.mkv");
+        when(resolver.query(eq(VideoStoreInternal.FILES_IMPORT), any(String[].class),
+                any(Bundle.class), isNull())).thenReturn(imported);
+        when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class)))
+                .thenAnswer(call -> {
+                    CancellationSignal signal = call.getArgument(3);
+                    signal.cancel();
+                    signal.throwIfCanceled();
+                    return null;
+                });
+
+        VideoStoreImportImpl.ReconciliationSnapshot snapshot =
+                VideoStoreImportImpl.loadMountedStorageSnapshot(resolver, Collections.singletonList(
+                        new VideoStoreImportImpl.StorageLocation(PRIMARY, 1, true)));
+
+        assertTrue(snapshot.cancellation.isCanceled());
+        assertFalse(snapshot.complete);
+        assertTrue(imported.isClosed());
+        VideoStoreImportImpl.reconcileStorageSnapshot(resolver, snapshot);
+        verify(resolver, never()).delete(any(), any(), any());
+        verify(resolver, never()).applyBatch(anyString(), any());
     }
 
     @Test
@@ -322,7 +351,8 @@ public class VideoStoreImportReconciliationTest {
                 anyString(), any(String[].class), anyString()))
                 .thenReturn(importedCursor(42L, removable + "/Movies/Movie.mkv"));
         when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), anyString(), any(String[].class), anyString()))
+                any(String[].class), anyString(), any(String[].class), eq("_id ASC LIMIT 2500"),
+                any(CancellationSignal.class)))
                 .thenReturn(new MatrixCursor(MEDIA_COLUMNS));
 
         VideoStoreImportImpl.ReconciliationSnapshot snapshot =
@@ -429,7 +459,7 @@ public class VideoStoreImportReconciliationTest {
         when(resolver.query(eq(VideoStoreInternal.FILES_IMPORT), any(String[].class),
                 any(Bundle.class), isNull())).thenReturn(imported);
         when(resolver.query(eq(MediaStore.Files.getContentUri("external")),
-                any(String[].class), any(Bundle.class), isNull()))
+                any(String[].class), any(Bundle.class), any(CancellationSignal.class)))
                 .thenReturn(media);
     }
 }

@@ -95,6 +95,7 @@ public class DatabaseMigrationTest {
             assertTrue(triggerExists(db, "movie_collection_delete"));
             assertTrue(triggerExists(db, "show_delete"));
             assertTrue(triggerExists(db, "episode_delete"));
+            assertEquals(4, gridIndexCount(db));
             assertEquals(0, getWritableSchema(db));
 
             db.close();
@@ -189,6 +190,156 @@ public class DatabaseMigrationTest {
         assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
         db.close();
         context.deleteDatabase(dbName);
+    }
+
+    @Test
+    @Config(sdk = {Config.OLDEST_SDK, 33})
+    public void interruptedV65UpgradeRollsBackAndRetriesThroughV67() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "test_v65_retry.db";
+        context.deleteDatabase(name);
+        try (VideoOpenHelper source = new VideoOpenHelper(context, name, 65)) {
+            SQLiteDatabase db = source.getWritableDatabase();
+            db.execSQL("INSERT INTO movie_collection(m_coll_id,m_coll_name,m_coll_po_large_file)"
+                    + " VALUES(10,'Saga','chosen.jpg')");
+            db.execSQL("INSERT INTO files(_id,remote_id,_data,media_type,volume_hidden,bookmark)"
+                    + " VALUES(5,5,'/movie.mkv',3,0,12345)");
+            db.execSQL("INSERT INTO movie(_id,video_id,name_movie,m_coll_id) VALUES(6,5,'Movie',10)");
+        }
+        try (VideoOpenHelper interrupted = new VideoOpenHelper(context, name, 67) {
+            @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+                super.onUpgrade(db, oldVersion, 66);
+                throw new IllegalStateException("interrupted after collection rebuild");
+            }
+        }) {
+            IllegalStateException failure = assertThrows(IllegalStateException.class, interrupted::getWritableDatabase);
+            assertEquals("interrupted after collection rebuild", failure.getMessage());
+        }
+        try (VideoOpenHelper retry = new VideoOpenHelper(context, name, 67)) {
+            SQLiteDatabase db = retry.getWritableDatabase();
+            assertEquals(67, db.getVersion());
+            assertEquals(4, gridIndexCount(db));
+            assertEquals("12345:chosen.jpg:chosen.jpg", querySingleString(db,
+                    "SELECT v.bookmark||':'||c.m_coll_po_large_file||':'||p.m_coll_po_large_file"
+                    + " FROM video v JOIN movie_collection c ON c.m_coll_id=v.m_coll_id"
+                    + " JOIN movie_collection_posters p ON p._id=c.m_coll_poster_id WHERE v._id=5"));
+            assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
+            assertEquals(0, foreignKeyViolationCount(db));
+            assertEquals(0, getWritableSchema(db));
+        } finally {
+            context.deleteDatabase(name);
+        }
+    }
+
+    private int gridIndexCount(SQLiteDatabase db) {
+        return Integer.parseInt(querySingleString(db, "SELECT count(*) FROM sqlite_master"
+                + " WHERE type='index' AND name IN ('idx_movie_grid','idx_movie_saga_grid',"
+                + "'idx_episode_grid','idx_files_grid')"));
+    }
+
+    @Test
+    public void testMigrationV67PreservesSelectedArtworkAndLegacyFallbacks() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "test_migration_v67.db";
+        String fresh = "test_fresh_v67.db";
+        context.deleteDatabase(name);
+        context.deleteDatabase(fresh);
+        try (VideoOpenHelper old = new VideoOpenHelper(context, name, 66)) {
+            SQLiteDatabase db = old.getWritableDatabase();
+            assertEquals(0, gridIndexCount(db));
+            insertFile(db, 101, "/film.mkv");
+            insertFile(db, 102, "/copy.mkv");
+            insertFile(db, 103, "/legacy.mkv");
+            db.execSQL("INSERT INTO movie(_id,video_id,name_movie,cover_movie,backdrop_movie) VALUES"
+                    + "(1,101,'Film','old.jpg',NULL),(2,102,'Copy',NULL,'old.jpg'),"
+                    + "(3,103,'Legacy','local.jpg','local-wide.jpg')");
+            db.execSQL("INSERT INTO movie_posters(_id,movie_id,m_po_large_file) VALUES"
+                    + "(10,1,'poster.jpg'),(11,3,NULL)");
+            db.execSQL("INSERT INTO movie_backdrops(_id,movie_id,m_bd_large_file) VALUES(20,1,'wide.jpg')");
+            db.execSQL("UPDATE movie SET m_poster_id=10,m_backdrop_id=20 WHERE _id IN (1,2)");
+            db.execSQL("UPDATE movie SET m_poster_id=11 WHERE _id=3");
+        }
+        try (VideoOpenHelper upgraded = new VideoOpenHelper(context, name, 67);
+             VideoOpenHelper created = new VideoOpenHelper(context, fresh, 67)) {
+            SQLiteDatabase db = upgraded.getWritableDatabase();
+            assertEquals(67, db.getVersion());
+            assertEquals(4, gridIndexCount(db));
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie WHERE m_poster_id=10"
+                    + " AND m_backdrop_id=20 AND cover_movie='poster.jpg' AND backdrop_movie='wide.jpg'"));
+            assertEquals("1", querySingleString(db, "SELECT count(*) FROM movie WHERE _id=3"
+                    + " AND cover_movie='local.jpg' AND backdrop_movie='local-wide.jpg'"));
+            upgraded.onUpgrade(db, 66, 67);
+            String schema = "SELECT group_concat(sql, '|') FROM (SELECT sql FROM sqlite_master"
+                    + " WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name)";
+            assertEquals(querySingleString(created.getWritableDatabase(), schema), querySingleString(db, schema));
+            assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
+            assertEquals(0, foreignKeyViolationCount(db));
+            assertEquals(0, getWritableSchema(db));
+        } finally {
+            context.deleteDatabase(name);
+            context.deleteDatabase(fresh);
+        }
+    }
+
+    @Test
+    public void testMigrationV66PreservesCollectionArtworkAndOwnership() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "test_migration_v66.db";
+        String fresh = "test_fresh_v66.db";
+        context.deleteDatabase(name);
+        context.deleteDatabase(fresh);
+        try (VideoOpenHelper old = new VideoOpenHelper(context, name, 65)) {
+            SQLiteDatabase db = old.getWritableDatabase();
+            assertFalse(columnExists(db, "movie_collection", "m_coll_poster_id"));
+            assertFalse(columnExists(db, "movie_collection_posters", "_id"));
+            db.execSQL("INSERT INTO movie_collection(m_coll_id,m_coll_name,m_coll_po_large_url,"
+                    + "m_coll_po_thumb_url,m_coll_bd_large_file,m_coll_bd_thumb_file) VALUES "
+                    + "(10,'A','shared','thumb','wide.jpg','small.jpg'),"
+                    + "(20,'B','shared',NULL,NULL,NULL),(30,'C',NULL,NULL,NULL,NULL)");
+            db.execSQL("INSERT INTO files(_id,remote_id,_data) VALUES(5,5,'/movie.mkv')");
+            db.execSQL("INSERT INTO movie(_id,video_id,name_movie,m_coll_id) VALUES(6,5,'Movie',10)");
+        }
+        try (VideoOpenHelper upgraded = new VideoOpenHelper(context, name, 66);
+             VideoOpenHelper created = new VideoOpenHelper(context, fresh, 66)) {
+            SQLiteDatabase db = upgraded.getWritableDatabase();
+            SQLiteDatabase other = created.getWritableDatabase();
+            assertEquals(66, db.getVersion());
+            String schema = "SELECT group_concat(sql, '|') FROM (SELECT sql FROM sqlite_master "
+                    + "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name)";
+            assertEquals(querySingleString(other, schema), querySingleString(db, schema));
+            assertEquals("2", querySingleString(db, "SELECT count(DISTINCT c.m_coll_poster_id) "
+                    + "FROM movie_collection c JOIN movie_collection_posters p ON c.m_coll_poster_id=p._id "
+                    + "AND c.m_coll_id=p.m_coll_id WHERE p.m_coll_po_large_url='shared'"));
+            assertEquals("A:thumb:wide.jpg:small.jpg", querySingleString(db,
+                    "SELECT c.m_coll_name||':'||p.m_coll_po_thumb_url||':'||b.m_coll_bd_large_file||':'||b.m_coll_bd_thumb_file "
+                    + "FROM movie_collection c JOIN movie_collection_posters p ON p._id=c.m_coll_poster_id "
+                    + "JOIN movie_collection_backdrops b ON b._id=c.m_coll_backdrop_id WHERE c.m_coll_id=10"));
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_images_loaded=0"));
+            assertEquals("1", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_id=30 "
+                    + "AND m_coll_poster_id IS NULL AND m_coll_backdrop_id IS NULL"));
+            // Rebuilding the collection table must leave the video view queryable.
+            try (Cursor ignored = db.rawQuery("SELECT * FROM video LIMIT 0", null)) {
+                assertTrue(ignored.getColumnCount() > 0);
+            }
+            db.execSQL("UPDATE movie_collection SET m_coll_po_large_file='same.jpg' WHERE m_coll_id IN (10,20)");
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection WHERE m_coll_po_large_file='same.jpg'"));
+            db.execSQL("INSERT OR IGNORE INTO movie_collection_posters(m_coll_id,m_coll_po_large_url) VALUES(10,'shared')");
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection_posters"));
+            db.execSQL("INSERT INTO movie_collection_posters(m_coll_id,m_coll_po_large_file) "
+                    + "VALUES(10,'alternative.jpg'),(20,'alternative.jpg')");
+            db.execSQL("DELETE FROM movie WHERE _id=6");
+            assertEquals("0", querySingleString(db, "SELECT count(*) FROM movie_collection_posters WHERE m_coll_id=10"));
+            assertEquals("0", querySingleString(db, "SELECT count(*) FROM movie_collection_backdrops"));
+            assertEquals("2", querySingleString(db, "SELECT count(*) FROM movie_collection_posters WHERE m_coll_id=20"));
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM delete_files "
+                    + "WHERE name IN ('wide.jpg','small.jpg','alternative.jpg')"));
+            assertEquals("ok", querySingleString(db, "PRAGMA integrity_check"));
+            assertEquals(0, foreignKeyViolationCount(db));
+            assertEquals(0, getWritableSchema(db));
+        } finally {
+            context.deleteDatabase(name);
+            context.deleteDatabase(fresh);
+        }
     }
 
     @Test
@@ -408,7 +559,7 @@ public class DatabaseMigrationTest {
     }
 
     @Test
-    @Config(sdk = 23)
+    @Config(sdk = Config.OLDEST_SDK)
     public void testMigrationV61RemovesOrphanCollectionsAndCleansFutureOnes() {
         Context context = ApplicationProvider.getApplicationContext();
         String dbName = "test_migration_v61.db";
@@ -687,7 +838,7 @@ public class DatabaseMigrationTest {
     }
 
     @Test
-    @Config(sdk = 23)
+    @Config(sdk = Config.OLDEST_SDK)
     public void testDirectUpgradeFromV50PreservesDuplicateArtworkForDifferentOwners() {
         Context context = ApplicationProvider.getApplicationContext();
         String dbName = "test_migration_v50_to_v56.db";

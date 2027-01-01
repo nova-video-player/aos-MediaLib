@@ -47,7 +47,7 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
     // that is what onCreate creates
     private static final int DATABASE_CREATE_VERSION = 36; // initial version for v1.0 of nova (archos was 10)
     // that is the current version
-    private static final int DATABASE_VERSION = 65;
+    private static final int DATABASE_VERSION = 67;
     private static final String DATABASE_NAME = com.archos.filecorelibrary.ProfileStorage.name("media.db");
 
     // (Integer.MAX_VALUE / 2) rounded to human readable form
@@ -2046,6 +2046,21 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
         if (oldVersion < 65 && newVersion >= 65) {
             if (log.isDebugEnabled()) log.debug("onUpgrade: {} - adding show last air date and status", 65);
             ScraperTables.upgradeTo(db, 65);
+        }
+        if (oldVersion < 66 && newVersion >= 66) {
+            if (log.isDebugEnabled()) log.debug("onUpgrade: 66 - collection artwork choices");
+            // The v64 video view joins movie_collection, which is rebuilt in this step.
+            SQLiteUtils.dropView(db, VIDEO_VIEW_NAME);
+            ScraperTables.upgradeTo(db, 66);
+            db.execSQL(addPlaybackViewColumns(CREATE_VIDEO_VIEW_V63, "    provider_credits_ms, provider_duration_ms"));
+        }
+        if (oldVersion < 67 && newVersion >= 67) {
+            if (log.isDebugEnabled()) log.debug("onUpgrade: 67 - library grid indexes");
+            ScraperTables.upgradeTo(db, 67);
+            // Episode and collection counts need only visibility, watch state and date per file.
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_files_grid ON files("
+                    + "_id,volume_hidden,media_type,Archos_hiddenByUser,Archos_smbserver,"
+                    + "bookmark,Archos_traktSeen,date_added)");
         }
     }
 

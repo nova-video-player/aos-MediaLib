@@ -31,6 +31,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -49,6 +50,28 @@ public class VideoStoreImportServiceTest {
         ImportState.VIDEO.setAndroidScanning(false);
         ImportState.VIDEO.setState(ImportState.State.UNKNOWN);
         ImportState.VIDEO.setDirty(false);
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void stoppingBeforeFirstFullImportRunsRequiresFullImportOnRestart() {
+        ServiceController<VideoStoreImportService> first =
+                Robolectric.buildService(VideoStoreImportService.class).create();
+        try {
+            first.get().onStartCommand(new Intent(), 0, 1);
+            assertTrue(first.get().mHandler.hasMessages(VideoStoreImportService.MESSAGE_IMPORT_FULL));
+            first.get().onStop(null);
+        } finally {
+            first.destroy();
+        }
+        ServiceController<VideoStoreImportService> next =
+                Robolectric.buildService(VideoStoreImportService.class).create();
+        try {
+            next.get().onStartCommand(new Intent(), 0, 2);
+            assertTrue(next.get().mHandler.hasMessages(VideoStoreImportService.MESSAGE_IMPORT_FULL));
+        } finally {
+            next.destroy();
+        }
     }
 
     @Test

@@ -41,15 +41,15 @@ import com.archos.mediaprovider.video.ScraperStore;
 import com.archos.mediascraper.themoviedb3.CollectionInfo;
 import com.archos.mediascraper.themoviedb3.CollectionResult;
 import com.archos.mediascraper.themoviedb3.MovieCollection;
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.MyTmdb;
 import com.uwetrottmann.tmdb2.services.CollectionsService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
 import java.util.concurrent.ConcurrentHashMap;
-
-import okhttp3.Cache;
 
 public class AllCollectionScrapeService extends Service implements DefaultLifecycleObserver {
     private static final String PREFERENCE_NAME = "themoviedb.org";
@@ -74,16 +74,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
     private static volatile int sNumberOfCollectionsRemainingToProcess = 0;
     private volatile boolean isForeground = false;
 
-    private static Context mContext;
-
-    // Add caching for OkHttpClient so that queries for episodes from a same tvshow will get a boost in resolution
-    static Cache cache;
-
-    private static volatile MyTmdb tmdb = null;
-    private static volatile CollectionsService collectionService = null;
-
-    static String apiKey = null;
-
     private volatile Looper mServiceLooper;
     private volatile ServiceHandler mServiceHandler;
 
@@ -97,16 +87,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
             onHandleIntent((Intent) msg.obj);
             stopSelf(msg.arg1);
         }
-    }
-
-    public static synchronized void reauth() {
-        tmdb = new MyTmdb(apiKey, cache);
-        collectionService = tmdb.collectionService();
-    }
-
-    public static synchronized CollectionsService getCollectionService() {
-        if (collectionService == null) reauth();
-        return collectionService;
     }
 
     /** State consumed by the Leanback scanner/scraper progress overlay. */
@@ -194,12 +174,6 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
         thread.start();
         mServiceLooper = thread.getLooper();
         mServiceHandler = new ServiceHandler(mServiceLooper);
-
-        // ensure cache is initialized
-        synchronized (AllCollectionScrapeService.class) {
-            cache = ScraperCache.getCache(getApplicationContext());
-            apiKey = getString(R.string.tmdb_api_key);
-        }
 
         // need to do that early to avoid ANR on Android 26+
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -312,12 +286,15 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
         String language = Scraper.getLanguage(getApplicationContext());
 
         try {
+            // Explicit collection refreshes bypass both the HTTP cache and the artwork cache.
+            CollectionsService collections = new MyTmdb(getString(R.string.tmdb_api_key), null).collectionService();
             // do the processing
             while (cursor.moveToNext() && isForeground) {
                 long collectionId = cursor.getLong(0);
                 if (log.isDebugEnabled()) log.debug("handleCursor: scraping {}", collectionId);
-                // scrape collectionId
-                CollectionResult collectionResult = MovieCollection.getInfo(collectionId, language, getCollectionService());
+                MovieCollectionImages images = MovieCollectionImages.scrape(this, collectionId, collections, true);
+                if (images != null) images.save(this, collectionId);
+                CollectionResult collectionResult = MovieCollection.getInfo(collectionId, language, collections);
 
                 if (collectionResult.status == ScrapeStatus.OKAY && collectionResult.collectionInfo != null) {
                     CollectionInfo collectionInfo = collectionResult.collectionInfo;
@@ -325,8 +302,10 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
                     collectionTag.setId(collectionInfo.id);
                     collectionTag.setTitle(collectionInfo.name);
                     collectionTag.setPlot(collectionInfo.description);
-                    collectionTag.setPosterPath(collectionInfo.poster);
-                    collectionTag.setBackdropPath(collectionInfo.backdrop);
+                    collectionTag.setPosterPath(artworkToDownload(cursor.getString(1), cursor.getString(2),
+                            collectionInfo.poster));
+                    collectionTag.setBackdropPath(artworkToDownload(cursor.getString(3), cursor.getString(4),
+                            collectionInfo.backdrop));
                     if (log.isDebugEnabled()) log.debug("handleCursor: scraping {}", collectionTag.mTitle);
                     // generates the various posters/backdrops based on URL
                     collectionTag.downloadImage(getApplicationContext());
@@ -349,9 +328,23 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
         nm.notify(NOTIFICATION_ID, nb.build());
     }
 
+    // A previous download can leave a filename in the database even when the file is absent.
+    // Retry the selected TMDb image in that case, even if the collection default changed.
+    static String artworkToDownload(String file, String url, String defaultPath) {
+        if (file != null && new File(file).isFile()) return null;
+        if (url == null || url.isEmpty()) return defaultPath;
+        Uri uri = Uri.parse(url);
+        if (!"image.tmdb.org".equals(uri.getHost()) || uri.getLastPathSegment() == null) return null;
+        return "/" + uri.getLastPathSegment();
+    }
+
     private static final Uri URI = ScraperStore.MovieCollections.URI.BASE;
     private static final String[] PROJECTION = {
-            ScraperStore.MovieCollections.ID    // 0
+            ScraperStore.MovieCollections.ID,
+            ScraperStore.MovieCollections.POSTER_LARGE_FILE,
+            ScraperStore.MovieCollections.POSTER_LARGE_URL,
+            ScraperStore.MovieCollections.BACKDROP_LARGE_FILE,
+            ScraperStore.MovieCollections.BACKDROP_LARGE_URL
     };
     // Refresh only collections still represented in the current movie library.
     private static final String SELECTION_ALL = ScraperStore.MovieCollections.ID + " IN (SELECT DISTINCT "
@@ -361,7 +354,7 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
 
     private static final String SELECTION_NOIMAGE = ScraperStore.MovieCollections.ID + " > 0 AND ( "
             + ScraperStore.MovieCollections.POSTER_LARGE_FILE + " IS NULL OR "
-            + ScraperStore.MovieCollections.POSTER_LARGE_FILE + " IS NULL )";
+            + ScraperStore.MovieCollections.BACKDROP_LARGE_FILE + " IS NULL )";
 
     private Cursor getAllCursor() {
         ContentResolver cr = getContentResolver();
