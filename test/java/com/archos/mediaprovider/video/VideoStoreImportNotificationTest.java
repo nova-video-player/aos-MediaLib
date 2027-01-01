@@ -43,7 +43,9 @@ import android.content.OperationApplicationException;
 import android.content.ServiceConnection;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.MatrixCursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -61,6 +63,7 @@ import com.archos.medialib.MediaMetadata;
 import com.archos.mediaprovider.ImportState;
 import com.archos.mediaprovider.MediaRetrieverServiceClient;
 import com.archos.mediaprovider.ThreadGate;
+import com.archos.mediaprovider.VideoDb;
 import com.archos.mediaprovider.VolumeState;
 
 import org.junit.After;
@@ -77,6 +80,8 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowEnvironment;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.File;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -238,6 +243,23 @@ public class VideoStoreImportNotificationTest {
         ReflectionHelpers.setField(importer, "mCr", resolver);
         ReflectionHelpers.setField(importer, "mImportPathsInitialized", true);
         ImportState.VIDEO.setDirty(false);
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void unchangedImportDrainsVobQueueAndProtectsUnselectedCollectionArtwork() throws IOException {
+        prepareImport();
+        SQLiteDatabase db = VideoDb.get(service);
+        File poster = File.createTempFile("alternative", ".jpg", service.getCacheDir());
+        db.execSQL("INSERT INTO movie_collection(m_coll_id,m_coll_name) VALUES(10,'Saga')");
+        db.execSQL("INSERT INTO movie_collection_posters(m_coll_id,m_coll_po_large_file)"
+                + " VALUES(10,?)", new Object[]{poster.getPath()});
+        db.execSQL("INSERT INTO delete_files(name) VALUES(?)", new Object[]{poster.getPath()});
+        db.execSQL("INSERT INTO vob_insert(name) VALUES(NULL),('invalid''bucket')");
+        service.processDeleteFileAndVobCallback(false);
+        assertEquals(0, DatabaseUtils.queryNumEntries(db, "vob_insert"));
+        assertEquals(0, DatabaseUtils.queryNumEntries(db, "delete_files"));
+        assertTrue(poster.isFile());
     }
 
     private MatrixCursor mediaRows(int size) {

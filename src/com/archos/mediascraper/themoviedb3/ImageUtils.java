@@ -33,19 +33,16 @@ public class ImageUtils {
         private static final int PRIO_NOLANG = 2 << 29;
         private static final int PRIO_OTHER = 3 << 29;
         public Image(String path, String language, String preferredLanguage, int imageNumber) {
-            int priorityClass;
-            if (language == null || language.isEmpty()) {
-                priorityClass = PRIO_NOLANG;
-            } else if (language.equals(preferredLanguage)) {
-                priorityClass = PRIO_PREFERRED;
-            } else if (language.equals("en")) {
-                priorityClass = PRIO_ENGLISH;
-            } else {
-                priorityClass = PRIO_OTHER;
-            }
-            this.priority = priorityClass + imageNumber;
+            this.priority = languagePriority(language, preferredLanguage) + imageNumber;
             this.imagePath = path;
         }
+
+        public static int languagePriority(String language, String preferredLanguage) {
+            if (language == null || language.isEmpty()) return PRIO_NOLANG;
+            if (language.equals(preferredLanguage)) return PRIO_PREFERRED;
+            return language.equals("en") ? PRIO_ENGLISH : PRIO_OTHER;
+        }
+
         public final String imagePath;
         public final int priority;
 

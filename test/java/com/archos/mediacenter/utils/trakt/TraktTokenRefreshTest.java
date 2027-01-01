@@ -30,6 +30,7 @@ import androidx.test.core.app.ApplicationProvider;
 
 import com.archos.environment.ArchosUtils;
 import com.archos.mediacenter.utils.videodb.VideoDbInfo;
+import com.uwetrottmann.trakt5.entities.AccessToken;
 import com.uwetrottmann.trakt5.entities.PlaybackResponse;
 import com.uwetrottmann.trakt5.TraktV2Authenticator;
 
@@ -94,6 +95,27 @@ public class TraktTokenRefreshTest {
         Response unauthorized = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(401).message("Unauthorized").build();
         return TraktV2Authenticator.handleAuthenticate(unauthorized, client);
+    }
+
+    private static retrofit2.Response<AccessToken> pollError(int status) {
+        return retrofit2.Response.error(status, ResponseBody.create("{}", MediaType.get("application/json")));
+    }
+
+    @Test public void devicePollDistinguishesPendingFromFailureAndSuccess() throws Exception {
+        assertNull(Trakt.readDevicePoll(pollError(400)));
+        for (int status : new int[]{404, 409, 410, 418, 429}) {
+            Trakt.DeviceCodePollError error = assertThrows(Trakt.DeviceCodePollError.class,
+                    () -> Trakt.readDevicePoll(pollError(status)));
+            assertEquals(status, error.status);
+        }
+        assertThrows(Trakt.AccountLockedError.class, () -> Trakt.readDevicePoll(pollError(423)));
+        assertThrows(Trakt.ForbiddenError.class, () -> Trakt.readDevicePoll(pollError(403)));
+        assertThrows(Trakt.ServiceUnavailableError.class, () -> Trakt.readDevicePoll(pollError(503)));
+        AccessToken token = new AccessToken();
+        token.access_token = "authorized";
+        assertThrows(IOException.class, () -> Trakt.readDevicePoll(retrofit2.Response.success(token)));
+        token.refresh_token = "refresh";
+        assertEquals("authorized", Trakt.readDevicePoll(retrofit2.Response.success(token)).access_token);
     }
 
     @Test public void validationErrorDoesNotRetryTheRejectedPayload() throws IOException {

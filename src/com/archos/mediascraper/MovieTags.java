@@ -36,6 +36,7 @@ import com.archos.mediacenter.utils.ISO639codes;
 import com.archos.mediascraper.ScraperImage.Type;
 
 
+import com.archos.mediascraper.themoviedb3.MovieCollectionImages;
 import com.archos.mediascraper.themoviedb3.SearchMovieResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -135,6 +136,9 @@ public class MovieTags extends VideoTags {
     }
 
     public String getTitleLanguage() { return mTitleLanguage; }
+
+    private MovieCollectionImages collectionImages;
+    public void setCollectionImages(MovieCollectionImages images) { collectionImages = images; }
 
     protected int mCollectionId = -1;
     public void setCollectionId(int collectionId) { mCollectionId = collectionId; }
@@ -294,15 +298,8 @@ public class MovieTags extends VideoTags {
                 cop = ContentProviderOperation.newInsert(ScraperStore.MovieCollections.URI.BASE);
                 cop.withValue(ScraperStore.MovieCollections.ID, mCollectionId);
                 cop.withValue(ScraperStore.MovieCollections.NAME, mCollectionName);
+                cop.withValue(ScraperStore.MovieCollections.SORT_NAME, mCollectionName != null ? mCollectionName : "");
                 cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_URL, mCollectionPosterLargeUrl);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_FILE, mCollectionPosterLargeFile);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_URL, mCollectionPosterThumbUrl);
-                cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_FILE, mCollectionPosterThumbFile);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_URL, mCollectionBackdropLargeUrl);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_FILE, mCollectionBackdropLargeFile);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_URL, mCollectionBackdropThumbUrl);
-                cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_FILE, mCollectionBackdropThumbFile);
                 allOperations.add(cop.build());
             } else {
                 if (log.isDebugEnabled()) log.debug("save: collection {} already exists, updating only non-null fields", mCollectionId);
@@ -312,41 +309,22 @@ public class MovieTags extends VideoTags {
                 // Always update name and description if available
                 if (mCollectionName != null) {
                     cop.withValue(ScraperStore.MovieCollections.NAME, mCollectionName);
+                    cop.withValue(ScraperStore.MovieCollections.SORT_NAME, mCollectionName);
                 }
                 if (mCollectionDescription != null) {
                     cop.withValue(ScraperStore.MovieCollections.DESCRIPTION, mCollectionDescription);
                 }
                 
-                // Only update poster fields if this movie has poster data
-                if (mCollectionPosterLargeUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_URL, mCollectionPosterLargeUrl);
+                if (mCollectionName != null || mCollectionDescription != null) {
+                    allOperations.add(cop.build());
                 }
-                if (mCollectionPosterLargeFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_LARGE_FILE, mCollectionPosterLargeFile);
-                }
-                if (mCollectionPosterThumbUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_URL, mCollectionPosterThumbUrl);
-                }
-                if (mCollectionPosterThumbFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.POSTER_THUMB_FILE, mCollectionPosterThumbFile);
-                }
-                
-                // Only update backdrop fields if this movie has backdrop data
-                if (mCollectionBackdropLargeUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_URL, mCollectionBackdropLargeUrl);
-                }
-                if (mCollectionBackdropLargeFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_LARGE_FILE, mCollectionBackdropLargeFile);
-                }
-                if (mCollectionBackdropThumbUrl != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_URL, mCollectionBackdropThumbUrl);
-                }
-                if (mCollectionBackdropThumbFile != null) {
-                    cop.withValue(ScraperStore.MovieCollections.BACKDROP_THUMB_FILE, mCollectionBackdropThumbFile);
-                }
-                
-                allOperations.add(cop.build());
             }
+            CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_POSTER,
+                    mCollectionPosterLargeUrl, mCollectionPosterLargeFile,
+                    mCollectionPosterThumbUrl, mCollectionPosterThumbFile);
+            CollectionTags.addDefaultArtwork(allOperations, mCollectionId, Type.COLLECTION_BACKDROP,
+                    mCollectionBackdropLargeUrl, mCollectionBackdropLargeFile,
+                    mCollectionBackdropThumbUrl, mCollectionBackdropThumbFile);
         }
 
         // backreferences to first poster / backdrop. Set to the position of
@@ -403,6 +381,9 @@ public class MovieTags extends VideoTags {
             ContentProviderResult[] results = cr.applyBatch(ScraperStore.AUTHORITY, allOperations);
             if (results != null && results.length > 0) {
                 result = ContentUris.parseId(results[0].uri);
+                if (collectionImages != null && mCollectionId > 0) {
+                    collectionImages.save(context, mCollectionId);
+                }
             }
         } catch (RemoteException | OperationApplicationException e) {
             log.error("Exception", e);
@@ -505,22 +486,26 @@ public class MovieTags extends VideoTags {
         addDefaultBackdrop(image);
     }
 
+    private static Cursor queryCollection(Context context, int id, String... columns) {
+        return context.getContentResolver().query(ScraperStore.MovieCollections.URI.BASE, columns,
+                ScraperStore.MovieCollections.ID + "=?", new String[]{String.valueOf(id)}, null);
+    }
+
     public static boolean isCollectionAlreadyKnown(Integer collectionId, Context context) {
-        ContentResolver contentResolver = context.getContentResolver();
-        String[] selectionArgs = {String.valueOf(collectionId)};
-        String[] baseProjection = {ScraperStore.MovieCollections.ID};
-        String nameSelection = ScraperStore.MovieCollections.ID + "=?";
-        Cursor cursor = contentResolver.query(ScraperStore.MovieCollections.URI.BASE, baseProjection,
-                nameSelection, selectionArgs, null);
-        boolean isKnown = false;
-        if (cursor != null) {
-            try {
-                isKnown = cursor.moveToFirst();
-            } finally {
-                cursor.close();
-            }
+        try (Cursor cursor = queryCollection(context, collectionId, ScraperStore.MovieCollections.ID)) {
+            return cursor != null && cursor.moveToFirst();
         }
-        return isKnown;
+    }
+
+    /** Prefer the saved saga summary over the abbreviated belongs_to_collection in a movie response. */
+    public boolean loadStoredCollectionMetadata(Context context) {
+        try (Cursor cursor = queryCollection(context, mCollectionId, ScraperStore.MovieCollections.NAME,
+                ScraperStore.MovieCollections.DESCRIPTION)) {
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            if (!TextUtils.isEmpty(cursor.getString(0))) mCollectionName = cursor.getString(0);
+            if (!TextUtils.isEmpty(cursor.getString(1))) mCollectionDescription = cursor.getString(1);
+            return true;
+        }
     }
 
     public void setTrailers(List<ScraperTrailer> trailers) {
