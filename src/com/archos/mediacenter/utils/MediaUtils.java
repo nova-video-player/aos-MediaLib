@@ -48,7 +48,6 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Formatter;
 import java.util.Locale;
 
@@ -279,27 +278,33 @@ public static int restoreBestPosition(GridView view, int selectedPosition,
             // silence
         }
     }
-    /*
-     * Remove the oldest subs files if SUBS_LIMIT number is exceeded or clearAll is true
-     */
-    public static void removeLastSubs(Context context){
-        File subsFolder = getSubsDir(context);
-        File[] subsList = subsFolder.listFiles();
-        if (subsList==null||subsList.length <= SUBS_LIMIT){
-            subsList = null;
-            return;
+
+    private static final class CachedSubtitle {
+        final File file;
+        final long modified;
+
+        CachedSubtitle(File file) {
+            this.file = file;
+            modified = file.lastModified();
         }
-        // sort files
-        Arrays.sort(subsList, new Comparator<File>(){
-            public int compare(File f1, File f2)
-            {
-                return Long.valueOf(f1.lastModified()).compareTo(f2.lastModified());
-            } });
-        int numberOfSubsToRemove = subsList.length - SUBS_LIMIT;
-        for (int i = 0 ; i< numberOfSubsToRemove ; ++i){
-            subsList[i].delete();
+    }
+
+    public static void removeLastSubs(Context context) {
+        trimSubtitleCache(getSubsDir(context).listFiles());
+    }
+
+    /** Trim a listing of the subtitle cache without reordering the caller's array. */
+    public static void trimSubtitleCache(File[] files) {
+        if (files == null || files.length <= SUBS_LIMIT) return;
+        // lastModified() can cross the storage provider on every comparison.
+        CachedSubtitle[] oldestFirst = new CachedSubtitle[files.length];
+        for (int i = 0; i < files.length; i++) {
+            oldestFirst[i] = new CachedSubtitle(files[i]);
         }
-        subsList = null;
+        Arrays.sort(oldestFirst, (a, b) -> Long.compare(a.modified, b.modified));
+        for (int i = 0; i < files.length - SUBS_LIMIT; i++) {
+            oldestFirst[i].file.delete();
+        }
     }
 
     /*

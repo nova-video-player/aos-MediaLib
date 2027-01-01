@@ -15,6 +15,7 @@
 package com.archos.mediacenter.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -91,6 +92,54 @@ public class MediaUtilsSubsDirTest {
 
         assertEquals(new File(internal, "subtitles"), subtitles);
         assertTrue(subtitles.isDirectory());
+    }
+
+    private static final class CountingFile extends File {
+        final long timestamp;
+        int reads;
+        boolean deleted;
+
+        CountingFile(int id, long timestamp) {
+            super("track" + id + ".srt");
+            this.timestamp = timestamp;
+        }
+
+        @Override public long lastModified() {
+            reads++;
+            return timestamp;
+        }
+
+        @Override public boolean delete() {
+            deleted = true;
+            return true;
+        }
+    }
+
+    @Test
+    public void cacheAtLimitSkipsTimestampReads() {
+        CountingFile[] files = new CountingFile[100];
+        for (int i = 0; i < files.length; i++) files[i] = new CountingFile(i, i);
+        MediaUtils.trimSubtitleCache(null);
+        MediaUtils.trimSubtitleCache(files);
+        for (CountingFile file : files) {
+            assertEquals(0, file.reads);
+            assertFalse(file.deleted);
+        }
+    }
+
+    @Test
+    public void cleanupReadsEachTimestampOnceAndKeepsStableOrderForTies() {
+        CountingFile[] files = new CountingFile[102];
+        for (int i = 0; i < files.length; i++) files[i] = new CountingFile(i, 200 - i);
+        files[3] = new CountingFile(3, 5);
+        files[9] = new CountingFile(9, 5);
+        files[20] = new CountingFile(20, 1);
+        MediaUtils.trimSubtitleCache(files);
+        for (int i = 0; i < files.length; i++) {
+            assertEquals(1, files[i].reads);
+            assertEquals("track" + i + ".srt", files[i].getName());
+            assertEquals(i == 3 || i == 20, files[i].deleted);
+        }
     }
 
     private Context contextWithCaches(File external, File internal) {
