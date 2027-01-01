@@ -235,6 +235,7 @@ public class EpisodeTags extends BaseTags {
         } catch (RemoteException | OperationApplicationException e) {
             log.error("Exception", e);
         }
+        if (returnValue != -1) AutoScrapeService.onEpisodeSaved(context, videoId);
         return returnValue;
     }
 

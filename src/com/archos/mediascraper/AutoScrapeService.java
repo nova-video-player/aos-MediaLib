@@ -58,6 +58,7 @@ import com.archos.mediaprovider.video.WrapperChannelManager;
 import com.archos.mediascraper.ShowUtils;
 import com.archos.mediascraper.preprocess.SearchInfo;
 import com.archos.mediascraper.preprocess.SearchPreprocessor;
+import com.archos.mediascraper.preprocess.TvShowSearchInfo;
 import com.archos.mediascraper.xml.MovieScraper3;
 import com.archos.mediascraper.xml.ShowScraper4;
 
@@ -99,7 +100,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
     // retry from the explicit "Refresh Files" path (PARAM_NOT_SCRAPED_AND_RETRY), but is excluded
     // from the default/silent automatic scrape paths (PARAM_NOT_SCRAPED) to avoid retrying
     // permanently-unmatchable content on every unattended trigger.
-    private static final int SCRAPER_ID_AUTO_NOT_FOUND = -2;
+    static final int SCRAPER_ID_AUTO_NOT_FOUND = -2;
     private static final Logger log = LoggerFactory.getLogger(AutoScrapeService.class);
 
     public static final String PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC = "last_time_video_scraped_utc";
@@ -1045,7 +1046,27 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
                                         searchInfo.setOriginalUri(fileUri);
                                         searchInfo.aggressiveScan = shouldRescanOnlyNotFound;
                                         searchInfo.scrapeFromDB = shouldScrapeFromDB;
-                                        result = scraper.getAutoDetails(searchInfo);                //SEARCH FOR MOVIE!
+                                        boolean isEpisode = searchInfo instanceof TvShowSearchInfo && !searchInfo.skipScraping;
+                                        String path = cursor.getString(cursor.getColumnIndexOrThrow(VideoStore.MediaColumns.DATA));
+                                        // A file queued by a manual match takes that show directly:
+                                        // searching its name could return an unrelated show
+                                        SiblingEpisodes.Show siblingShow = isEpisode && SiblingEpisodes.isQueued(ID)
+                                                ? SiblingEpisodes.findShow(AutoScrapeService.this, path) : null;
+                                        if (siblingShow == null) {
+                                            result = scraper.getAutoDetails(searchInfo);            //SEARCH FOR MOVIE!
+                                            if (isEpisode && SiblingEpisodes.foundNothing(result)) {
+                                                siblingShow = SiblingEpisodes.findShow(AutoScrapeService.this, path);
+                                            }
+                                        }
+                                        if (siblingShow != null) {
+                                            TvShowSearchInfo episodeInfo = (TvShowSearchInfo) searchInfo;
+                                            result = SiblingEpisodes.getDetails(AutoScrapeService.this, siblingShow,
+                                                    fileUri, episodeInfo.getSeason(), episodeInfo.getEpisode());
+                                        }
+                                        // keep the file queued through network errors
+                                        if (result.status == ScrapeStatus.OKAY || result.status == ScrapeStatus.NOT_FOUND) {
+                                            SiblingEpisodes.unqueue(ID);
+                                        }
                                         if (log.isTraceEnabled()) log.trace("startScraping: {} {}", ((result.tag != null) ? result.tag.getTitle() : null), ((result.tag != null) ? result.tag.getOnlineId() : null));
                                     }
 
@@ -1269,6 +1290,22 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
         } catch (RuntimeException e) {
             releaseScrapeWorker(worker);
             throw e;
+        }
+    }
+
+    /**
+     * Called after an episode has been saved. When it was not saved by the scrape loop (manual
+     * scrape, NFO import), queues its unmatched siblings to be linked to the same show.
+     */
+    static void onEpisodeSaved(Context context, long videoId) {
+        if (sScrapeWorker.get() == Thread.currentThread()) return;
+        try {
+            if (isEnable(context) && SiblingEpisodes.queueForLinking(context, videoId) > 0) {
+                startService(context);
+            }
+        } catch (RuntimeException e) {
+            // the episode itself is saved, never fail it because of its siblings
+            log.warn("onEpisodeSaved: could not queue siblings of video {}", videoId, e);
         }
     }
 
