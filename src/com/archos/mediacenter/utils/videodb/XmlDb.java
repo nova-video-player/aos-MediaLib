@@ -145,6 +145,8 @@ public class XmlDb implements Callback {
             } else if (localName.equals("subtitle_track")) {
                 mCurrentEntry.subtitleTrack = getInt();
                 if (log.isDebugEnabled()) log.debug("endElement: subtitle_track={}", mCurrentEntry.subtitleTrack);
+            } else if (localName.equals("subtitle_count")) {
+                mCurrentEntry.nbSubtitles = getInt();
             } else if (localName.equals("subtitle_delay")) {
                 mCurrentEntry.subtitleDelay = getInt();
                 if (log.isDebugEnabled()) log.debug("endElement: subtitle_delay={}", mCurrentEntry.subtitleDelay);
@@ -666,6 +668,8 @@ public class XmlDb implements Callback {
             writeXmlEntryElement(writer, "audio_track", Integer.toString(entry.audioTrack));
         if (entry.subtitleTrack >= 0)
             writeXmlEntryElement(writer, "subtitle_track", Integer.toString(entry.subtitleTrack));
+        if (entry.nbSubtitles > 0)
+            writeXmlEntryElement(writer, "subtitle_count", Integer.toString(entry.nbSubtitles));
         if (entry.subtitleDelay != 0)
             writeXmlEntryElement(writer, "subtitle_delay", Integer.toString(entry.subtitleDelay));
         if (entry.subtitleRatio != 0)

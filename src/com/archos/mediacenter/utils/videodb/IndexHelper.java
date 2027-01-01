@@ -436,6 +436,9 @@ public class IndexHelper implements LoaderManager.LoaderCallbacks<Cursor>, Loade
                         values.put(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE, snapshot.subtitleLanguage);
                     else
                         values.putNull(VideoStore.Video.VideoColumns.ARCHOS_SUBTITLE_LANGUAGE);
+                    if (snapshot.nbSubtitles > 0) {
+                        values.put(VideoStore.Video.VideoColumns.ARCHOS_NUMBER_OF_SUBTITLE_TRACKS, snapshot.nbSubtitles);
+                    }
                     dbUpdated = resolver.update(VideoStore.Video.Media.EXTERNAL_CONTENT_URI, values, where, args) > 0;
                 }
             } catch (Exception e) {
