@@ -633,7 +633,7 @@ public class NetworkScannerServiceVideo extends Service implements Handler.Callb
         boolean scanResolved = false;
         boolean scanHadDbError = false;
         try {
-            ScanResult result = performScan(what, changesOnly);
+            ScanResult result = changesOnly ? performScan(what, true) : performScan(what);
             scanResolved = result.resolved;
             scanHadDbError = result.hadDbError;
         } finally {
