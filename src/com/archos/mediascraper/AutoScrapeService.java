@@ -14,6 +14,8 @@
 
 package com.archos.mediascraper;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
@@ -102,7 +104,7 @@ public class AutoScrapeService extends Service implements DefaultLifecycleObserv
     private static final int SCRAPER_ID_AUTO_NOT_FOUND = -2;
     private static final Logger log = LoggerFactory.getLogger(AutoScrapeService.class);
 
-    public static final String PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC = "last_time_video_scraped_utc";
+    public static final String PREFERENCE_LAST_TIME_VIDEO_SCRAPED_UTC = ProfileStorage.name("last_time_video_scraped_utc");
 
     // window size used to split queries to db
     private final static int WINDOW_SIZE = 2500;

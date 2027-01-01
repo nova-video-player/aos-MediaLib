@@ -14,6 +14,8 @@
 
 package com.archos.mediascraper;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import static com.archos.mediacenter.utils.MediaUtils.getExternalCacheDir;
 
 import android.content.Context;
@@ -33,7 +35,7 @@ public final class MediaScraper {
      * <code>/data/data/com.archos.mediacenter.video/app_scraper_posters</code>
      */
     public static File getPosterDirectory(Context context) {
-        return context.getDir("scraper_posters", Context.MODE_PRIVATE);
+        return context.getDir(ProfileStorage.name("scraper_posters"), Context.MODE_PRIVATE);
     }
 
     /**
@@ -41,7 +43,7 @@ public final class MediaScraper {
      * <code>/data/data/com.archos.mediacenter.video/app_scraper_pictures</code>
      */
     public static File getPictureDirectory(Context context) {
-        return context.getDir("scraper_pictures", Context.MODE_PRIVATE);
+        return context.getDir(ProfileStorage.name("scraper_pictures"), Context.MODE_PRIVATE);
     }
 
     /**
@@ -50,7 +52,7 @@ public final class MediaScraper {
      * External cache is NOT cleared when using the clear cache button in system settings > apps
      */
     public static File getPictureCacheDirectory(Context context) {
-        return new File(getExternalCacheDir(context), "pictures");
+        return new File(getExternalCacheDir(context), ProfileStorage.name("pictures"));
     }
 
     /**
@@ -59,7 +61,7 @@ public final class MediaScraper {
      * Internal cache is cleared when using the clear cache button in system settings > apps
      */
     public static File getXmlCacheDirectory(Context context) {
-        return new File(context.getCacheDir(), "xml");
+        return new File(context.getCacheDir(), ProfileStorage.name("xml"));
     }
     /**
      * returns the image downloads cache directory in context private dir, e.g.<p>
@@ -67,7 +69,7 @@ public final class MediaScraper {
      * Internal cache is cleared when using the clear cache button in system settings > apps
      */
     public static File getImageCacheDirectory(Context context) {
-        return new File(context.getCacheDir(), "images");
+        return new File(context.getCacheDir(), ProfileStorage.name("images"));
     }
 
     // Backdrops stored on external storage = hdd for H devices.
@@ -77,7 +79,7 @@ public final class MediaScraper {
      * External cache is NOT cleared when using the clear cache button in system settings > apps
      */
     public static File getBackdropDirectory(Context context) {
-        return context.getDir("scraper_backdrops", Context.MODE_PRIVATE);
+        return context.getDir(ProfileStorage.name("scraper_backdrops"), Context.MODE_PRIVATE);
     }
     /**
      * returns the backdrop download cache directory in external context dir, e.g.<p>
@@ -85,7 +87,7 @@ public final class MediaScraper {
      * External cache is NOT cleared when using the clear cache button in system settings > apps
      */
     public static File getBackdropCacheDirectory(Context context) {
-        return new File(getExternalCacheDir(context), "backdrops");
+        return new File(getExternalCacheDir(context), ProfileStorage.name("backdrops"));
     }
 
     /** Timeout for {@link HttpCache} - 1 day since xml responses are quite dynamic */

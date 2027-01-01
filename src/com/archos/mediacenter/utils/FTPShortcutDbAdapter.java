@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -59,7 +61,7 @@ public enum FTPShortcutDbAdapter {
     public static final int FTP = 0;
     public static final int SFTP = 1;
 
-    private static final String DATABASE_NAME = "ftp_shortcuts_db";
+    private static final String DATABASE_NAME = ProfileStorage.name("ftp_shortcuts_db");
     private static final String DATABASE_VIDEO_TABLE = "ftp_shortcuts_table_video";
 
     private static final String DATABASE_CREATE_VIDEO =

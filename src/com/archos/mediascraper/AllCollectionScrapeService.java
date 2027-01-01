@@ -14,6 +14,7 @@
 
 package com.archos.mediascraper;
 
+import com.archos.filecorelibrary.ProfileStorage;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
@@ -205,6 +206,9 @@ public class AllCollectionScrapeService extends Service implements DefaultLifecy
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && !ProfileStorage.ownsCommand(intent)) {
+            intent = VOID_INTENT;
+        }
         String action = intent != null ? intent.getAction() : null;
         Long collectionId = intent != null ? intent.getLongExtra("collectionId", -1) : null;
         boolean processIntent = false;

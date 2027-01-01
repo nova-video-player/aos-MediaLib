@@ -14,6 +14,8 @@
 
 package com.archos.mediascraper.receiver;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import com.archos.environment.ArchosIntents;
 import com.archos.mediascraper.MediaScraper;
 import com.archos.mediascraper.Scraper;
@@ -46,7 +48,7 @@ public class ScraperReceiver extends BroadcastReceiver {
         String[] dbList = context.databaseList();
         if (dbList != null) {
             for (String file : dbList) {
-                if (!context.deleteDatabase(file)) {
+                if (ProfileStorage.ownsDatabase(file) && !context.deleteDatabase(file)) {
                     Log.e(TAG, "Unable to delete database " + file + ".");
                 }
             }

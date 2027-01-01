@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils.videodb;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Handler.Callback;
@@ -72,7 +74,7 @@ public class XmlDb implements Callback {
     private static final int MSG_PARSE_OK = 1;
     private static final int PARSING_TIMEOUT = 7; // Time in seconds
     public static final String FILE_EXTENSION = "xml";
-    public static final String FILE_NAME = ".archos.resume."+FILE_EXTENSION;
+    public static final String FILE_NAME = ProfileStorage.resumeSuffix();
     private final Handler mUiThreadHandler = new Handler(Looper.getMainLooper(), this);
     private static final Map<String, WriteTask> sRemoteWriteTasks = new ConcurrentHashMap<>();
     private static final Map<String, ParseTask> sRemoteParseTasks = new ConcurrentHashMap<>();
@@ -431,9 +433,7 @@ public class XmlDb implements Callback {
         String name = FileUtils.getName(videoFile);
         if (log.isDebugEnabled()) log.debug("extractAssociatedWithUriDbXmlMetafileFromList: videoFile={}, decodedName=[{}]", videoFile, name);
             for(MetaFile2 mf : metaFile2List){
-                boolean match = mf.getName().matches("^\\."+ Pattern.quote(name)+"\\.[0-9]*\\"+FILE_NAME);
-                if (log.isDebugEnabled()) log.debug("extractAssociatedWithUriDbXmlMetafileFromList: candidate=[{}] match={}", mf.getName(), match);
-                if(match){
+                if(mf.getName().matches("^\\."+ Pattern.quote(name)+"\\.[0-9]*" + Pattern.quote(FILE_NAME) + "$")){
                     toReturn.add(mf);
                 }
             }
@@ -465,7 +465,7 @@ public class XmlDb implements Callback {
      * @return VideoDbInfo
      */
     public static VideoDbInfo extractBasicVideoInfoFromXmlFileName(Uri fileUri){
-        String pattern = ".*\\.(\\d+)\\"+FILE_NAME;
+        String pattern = ".*\\.(\\d+)" + Pattern.quote(FILE_NAME) + "$";
         Pattern r = Pattern.compile(pattern);
         String filename = FileUtils.getName(fileUri);
         Matcher m = r.matcher(filename);
@@ -502,7 +502,7 @@ public class XmlDb implements Callback {
      * @return
      */
     public static String extractVideoFileNameFromNFOFileName(String xmlFilename){
-        String pattern = "\\.(.*)\\.\\d+\\"+FILE_NAME;
+        String pattern = "\\.(.*)\\.\\d+" + Pattern.quote(FILE_NAME) + "$";
         Pattern r = Pattern.compile(pattern);
         Matcher m = r.matcher(xmlFilename);
         if (m.find()) {

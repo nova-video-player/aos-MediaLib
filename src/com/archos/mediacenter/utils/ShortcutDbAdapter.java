@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -50,7 +52,7 @@ public enum ShortcutDbAdapter {
     public static final String KEY_NAME = "name";
     public static final String KEY_ROWID = "_id";
 
-    private static final String DATABASE_NAME = "shortcuts_db";
+    private static final String DATABASE_NAME = ProfileStorage.name("shortcuts_db");
     private static final String DATABASE_VIDEO_TABLE = "shortcuts_table_video";
 
     private static final String DATABASE_CREATE_VIDEO =

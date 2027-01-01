@@ -14,6 +14,8 @@
 
 package com.archos.mediacenter.utils.trakt;
 
+import com.archos.filecorelibrary.ProfileStorage;
+
 
 import android.content.Context;
 import android.content.Intent;
@@ -119,17 +121,17 @@ public class Trakt {
     public static final String LIBRARY_COLLECTION = "collection";
     public static final String LIBRARY_WATCHED = "watched";
     public static final String LIBRARIES[] = new String[]{LIBRARY_COLLECTION, LIBRARY_WATCHED};
-    private static final String KEY_TRAKT_REFRESH_TOKEN = "trakt_refresh_token";
-    public static final String KEY_TRAKT_USER = "trakt_user";
-    public static final String KEY_TRAKT_SHA1 = "trakt_sha1";
-    public static final String KEY_TRAKT_ACCESS_TOKEN = "trakt_access_token";
-    public static final String KEY_TRAKT_LIVE_SCROBBLING = "trakt_live_scrobbling";
-    private static final String KEY_TRAKT_SYNC_FLAG = "trakt_sync_flag";
-    private static final String KEY_TRAKT_SYNC_RESUME = "trakt_sync_resume";
-    private static final String KEY_TRAKT_LAST_TIME_SHOW_WATCHED = "trakt_last_time_show_watched";
-    private static final String KEY_TRAKT_LAST_TIME_MOVIE_WATCHED = "trakt_last_time_movie_watched";
-    private static final String KEY_TRAKT_SYNC_COLLECTION = "trakt_sync_collection";
-    private static final String KEY_TRAKT_ACCOUNT_LOCKED = "trakt_account_locked";
+    private static final String KEY_TRAKT_REFRESH_TOKEN = ProfileStorage.name("trakt_refresh_token");
+    public static final String KEY_TRAKT_USER = ProfileStorage.name("trakt_user");
+    public static final String KEY_TRAKT_SHA1 = ProfileStorage.name("trakt_sha1");
+    public static final String KEY_TRAKT_ACCESS_TOKEN = ProfileStorage.name("trakt_access_token");
+    public static final String KEY_TRAKT_LIVE_SCROBBLING = ProfileStorage.name("trakt_live_scrobbling");
+    private static final String KEY_TRAKT_SYNC_FLAG = ProfileStorage.name("trakt_sync_flag");
+    public static final String KEY_TRAKT_SYNC_RESUME = ProfileStorage.name("trakt_sync_resume");
+    private static final String KEY_TRAKT_LAST_TIME_SHOW_WATCHED = ProfileStorage.name("trakt_last_time_show_watched");
+    private static final String KEY_TRAKT_LAST_TIME_MOVIE_WATCHED = ProfileStorage.name("trakt_last_time_movie_watched");
+    public static final String KEY_TRAKT_SYNC_COLLECTION = ProfileStorage.name("trakt_sync_collection");
+    private static final String KEY_TRAKT_ACCOUNT_LOCKED = ProfileStorage.name("trakt_account_locked");
 
     public static final int TRAKT_DB_MARKED = 1;
     public static final int TRAKT_DB_UNMARK = 2;
@@ -1221,7 +1223,7 @@ public class Trakt {
     }
 
     public static String getXmlName(String action) {
-        return XML_PREFIX + action + XML_SUFFIX;
+        return ProfileStorage.name(XML_PREFIX + action + XML_SUFFIX);
     }
 
     public static String getUserFromPreferences(SharedPreferences pref) {
@@ -1393,7 +1395,7 @@ public class Trakt {
         editor.remove(TraktService.PREFERENCE_TRAKT_LAST_SYNC_STATUS);
         editor.remove(TraktService.PREFERENCE_TRAKT_SKIPPED_NO_DURATION);
         editor.remove(TraktService.PREFERENCE_TRAKT_SKIPPED_NO_METADATA);
-        editor.remove("trakt_last_sync");
+        editor.remove(TraktService.PREFERENCE_TRAKT_LAST_SYNC);
     }
 
     public static void setFlagSyncPreference(SharedPreferences preferences, int flag) {
