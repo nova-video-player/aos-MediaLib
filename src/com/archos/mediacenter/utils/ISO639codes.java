@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.MissingResourceException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -304,21 +305,30 @@ public class ISO639codes {
         return convertIso6393ToIso6392b(result);
     }
 
-    @SuppressWarnings("deprecation")
-    static public String convertISO6393ToISO6391(String code) {
-        String result = missingISO6393ToISO6391.get(code);
-        if (result == null) {
+    // Scanning every system language costs tens of milliseconds on a slow TV box and track
+    // naming needs it several times per track on the main thread, so build the table once.
+    private static final class Iso6393Index {
+        static final Map<String, String> TO_ISO6391 = build();
+
+        private static Map<String, String> build() {
+            Map<String, String> index = new HashMap<>();
             for (String iso1 : Locale.getISOLanguages()) {
-                Locale locale = Locale.forLanguageTag(iso1);
                 try {
-                    if (locale.getISO3Language().equals(code)) {
-                        result = iso1;
-                        break;
-                    }
+                    // Several codes can share an ISO 639-3 code: the first one wins.
+                    index.putIfAbsent(Locale.forLanguageTag(iso1).getISO3Language(), iso1);
                 } catch (MissingResourceException ignored) {
                     // Continue scanning the system language table.
                 }
             }
+            return index;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static public String convertISO6393ToISO6391(String code) {
+        String result = missingISO6393ToISO6391.get(code);
+        if (result == null) {
+            result = Iso6393Index.TO_ISO6391.get(code);
             if (result == null) {
                 if (log.isDebugEnabled()) log.debug("convertISO6393ToISO6391: No ISO1 found for code {}", code);
                 result = code;
