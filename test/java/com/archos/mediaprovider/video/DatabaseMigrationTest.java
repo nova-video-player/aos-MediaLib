@@ -66,6 +66,32 @@ public class DatabaseMigrationTest {
         }
     }
 
+    @Test
+    public void reclassifiesPreviouslyIndexedAc3WithoutChangingMovieRows() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String name = "ac3_v67.db";
+        context.deleteDatabase(name);
+        try (VideoOpenHelper helper = new VideoOpenHelper(context, name, 67)) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            db.execSQL("INSERT INTO files_scanned (_id,_data,media_type,mime_type) VALUES "
+                    + "(1,'smb://host/share/Movie.en.ac3',3,'video/avos-ac3')");
+            db.execSQL("INSERT INTO files (_id,_data,media_type,mime_type) VALUES "
+                    + "(2,'/storage/usb/Movie.ac3',3,'video/avos-ac3'),"
+                    + "(3,'/storage/usb/Movie.mkv',3,'video/x-matroska')");
+            assertEquals("3", querySingleString(db, "SELECT count(*) FROM video"));
+        }
+        try (VideoOpenHelper helper = new VideoOpenHelper(context, name, 68)) {
+            SQLiteDatabase db = helper.getWritableDatabase();
+            assertEquals("3", querySingleString(db, "SELECT _id FROM video"));
+            assertEquals("2", querySingleString(db,
+                    "SELECT count(*) FROM files WHERE media_type=2 AND mime_type='audio/ac3'"));
+            assertEquals("1", querySingleString(db,
+                    "SELECT count(*) FROM files_scanned WHERE media_type=2 AND mime_type='audio/ac3'"));
+        } finally {
+            context.deleteDatabase(name);
+        }
+    }
+
     private String legacyState(SQLiteDatabase db, int id) {
         return querySingleString(db, "SELECT bookmark || ':' || Archos_traktSeen || ':' || Archos_traktResume FROM video WHERE _id=" + id);
     }

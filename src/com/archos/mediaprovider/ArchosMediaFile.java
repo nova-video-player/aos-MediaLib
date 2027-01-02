@@ -107,8 +107,9 @@ public class ArchosMediaFile {
     public static final int FILE_TYPE_WAVPACK       = 1001;
     public static final int FILE_TYPE_TTA           = 1002;
     public static final int FILE_TYPE_3GPPA         = 1003;
+    public static final int FILE_TYPE_AC3            = 1004;
     private static final int FIRST_AUDIO_FILE_TYPEA = FILE_TYPE_WAVPACK;
-    private static final int LAST_AUDIO_FILE_TYPEA  = FILE_TYPE_3GPPA;
+    private static final int LAST_AUDIO_FILE_TYPEA  = FILE_TYPE_AC3;
 
     public static final int FILE_TYPE_FLV           = 1021;
     public static final int FILE_TYPE_RM            = 1022;
@@ -224,6 +225,7 @@ public class ArchosMediaFile {
         addFileType("XLS", FILE_TYPE_MS_EXCEL, "application/vnd.ms-excel");
         addFileType("PPT", FILE_TYPE_MS_POWERPOINT, "application/mspowerpoint");
         addFileType("FLAC", FILE_TYPE_FLAC, "audio/flac");
+        addFileType("AC3", FILE_TYPE_AC3, "audio/ac3");
         addFileType("ZIP", FILE_TYPE_ZIP, "application/zip");
 
         addFileType("MPG", FILE_TYPE_MP2PS, "video/mp2p");
@@ -286,7 +288,6 @@ public class ArchosMediaFile {
         addFileType("WTV", FILE_TYPE_WTV, "video/wtv");
 
         addFileType("264"  , FILE_TYPE_ANY_VIDEO, "video/avos-264");
-        addFileType("AC3"  , FILE_TYPE_ANY_VIDEO, "video/avos-ac3");
         addFileType("AMV"  , FILE_TYPE_ANY_VIDEO, "video/avos-amv");
         addFileType("H264" , FILE_TYPE_ANY_VIDEO, "video/avos-h264");
         addFileType("M2V"  , FILE_TYPE_ANY_VIDEO, "video/avos-m2v");

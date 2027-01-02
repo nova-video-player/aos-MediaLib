@@ -47,7 +47,7 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
     // that is what onCreate creates
     private static final int DATABASE_CREATE_VERSION = 36; // initial version for v1.0 of nova (archos was 10)
     // that is the current version
-    private static final int DATABASE_VERSION = 67;
+    private static final int DATABASE_VERSION = 68;
     private static final String DATABASE_NAME = "media.db";
 
     // (Integer.MAX_VALUE / 2) rounded to human readable form
@@ -2061,6 +2061,13 @@ public class VideoOpenHelper extends DeleteOnDowngradeSQLiteOpenHelper {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_files_grid ON files("
                     + "_id,volume_hidden,media_type,Archos_hiddenByUser,Archos_smbserver,"
                     + "bookmark,Archos_traktSeen,date_added)");
+        }
+        if (oldVersion < 68 && newVersion >= 68) {
+            // Keep existing file IDs and metadata while removing AC3 from the video view.
+            String reclassifyAc3 = " SET media_type=" + FileColumns.MEDIA_TYPE_AUDIO
+                    + ", mime_type='audio/ac3' WHERE mime_type='video/avos-ac3'";
+            db.execSQL("UPDATE " + FILES_SCANNED_TABLE_NAME + reclassifyAc3);
+            db.execSQL("UPDATE " + FILES_TABLE_NAME + reclassifyAc3);
         }
     }
 
