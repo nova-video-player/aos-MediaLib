@@ -27,4 +27,28 @@ public class ISO639codesTest {
         assertTrue(ISO639codes.isFavoriteLanguageMatch("yi", "yid"));
         assertTrue(ISO639codes.isFavoriteLanguageMatch("ji", "yid"));
     }
+
+    @Test
+    public void iso3ToIso1KeepsTheFirstSystemLanguage() {
+        for (String iso1 : java.util.Locale.getISOLanguages()) {
+            String iso3 = java.util.Locale.forLanguageTag(iso1).getISO3Language();
+            String expected = null;
+            for (String candidate : java.util.Locale.getISOLanguages()) {
+                if (java.util.Locale.forLanguageTag(candidate).getISO3Language().equals(iso3)) {
+                    expected = candidate;
+                    break;
+                }
+            }
+            org.junit.Assert.assertEquals(iso3, expected, ISO639codes.convertISO6393ToISO6391(iso3));
+        }
+        org.junit.Assert.assertEquals("zzz", ISO639codes.convertISO6393ToISO6391("zzz"));
+    }
+
+    // Runs on the main thread for every track, several times per playback start.
+    @Test(timeout = 5000)
+    public void iso3ToIso1DoesNotScanAllLanguagesOnEveryCall() {
+        for (int i = 0; i < 3_000_000; i++) {
+            ISO639codes.convertISO6393ToISO6391("zul");
+        }
+    }
 }
